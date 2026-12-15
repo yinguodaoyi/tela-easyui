@@ -1,0 +1,11 @@
+subject:
+<what is shown; when a reference is used: the person/object from <Picture 1>, with the details worth keeping>
+
+composition:
+<shot size, camera angle, lens feel, where the subject sits in the frame>
+
+lighting:
+<concrete light source, quality and direction, time of day>
+
+style:
+<medium and palette, level of detail, mood; avoid text and watermarks>

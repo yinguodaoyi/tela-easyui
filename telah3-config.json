@@ -1,0 +1,82 @@
+{
+  "settings": {
+    "comfyModelsDir": "D:\\Comfy-Desktop\\ComfyUI-Shared\\models",
+    "workDir": "D:\\tela",
+    "outputDir": "D:\\tela\\outputs",
+    "language": "en"
+  },
+  "ui": {
+    "ref": {
+      "images": [
+        "D:\\download\\小布同学.png",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "videos": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "audios": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "prompt": "一只小猫，品种是布偶，名字是小布\u003cPicture 1\u003e是小猫的参考图。\r\n电影效果，16：9，专业光影，平均色温为温暖的下午2点时间色温，阳光透过窗户，照射地面上有明显太阳的光影。\r\n场景1： 时间5秒，小布\u003cPicture 1\u003e非常惬意的趴在地面上，半闭着眼睛，有一点微微的呼噜，两只前爪趴在地上，头趴在前爪上。阳光透过窗户照射在小布身上，窗框在小猫身上投射出来田字格阴影。小布偶尔会抖动一下胡子，身体随着呼吸有规则的起伏，尾巴缓慢的左右摇动，非常慵懒的感觉。摄影机从小猫的10点中方向对准小猫，小猫在镜头中央，占据画面60%，浅景深。\r\n场景2: 8秒，小布\u003cPicture 1\u003e,突然惊醒，好像是睡觉时候被吓到，所以全身哆嗦一下，尾巴竖起来，一下子就四肢着地站直了。迷茫的左右看看，喵了一声，没有发现什么异常， 接着趴在地上，打了个哈欠，继续睡觉。\r\n\r\n没有背景音乐，没有其他人出现，没有其他动物出现，不要出现两只小布在一个画面。"
+    },
+    "fl": {
+      "firstFrame": "",
+      "lastFrame": "",
+      "images": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "videos": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "audios": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "prompt": ""
+    },
+    "img": {
+      "images": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "prompt": ""
+    },
+    "outputPrefix": "bubu",
+    "size": "0.92mp",
+    "orientation": "9:16",
+    "vram": "auto",
+    "frames": "362",
+    "seconds": "15s",
+    "byFrames": false,
+    "seed": -1,
+    "audio": true,
+    "extraArgs": "",
+    "refLora": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+    "flLora": ""
+  }
+}
