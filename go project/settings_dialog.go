@@ -1,0 +1,374 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/lxn/walk"
+)
+
+func (a *App) showSettingsDialog(autoDoctor bool) {
+	dlg, err := walk.NewDialog(a.mw)
+	if err != nil {
+		walkMsgErr(a, L("无法打开设置", "Cannot open settings"), err.Error())
+		return
+	}
+	dlg.SetTitle(L("设置", "Settings"))
+	applyDarkForm(dlg)
+	_ = dlg.SetMinMaxSize(walk.Size{Width: 920, Height: 720}, walk.Size{})
+	root := walk.NewVBoxLayout()
+	root.SetMargins(walk.Margins{HNear: 12, VNear: 10, HFar: 12, VFar: 10})
+	root.SetSpacing(8)
+	_ = dlg.SetLayout(root)
+
+	langRow, _ := newRow(dlg)
+	newFixedDarkText(langRow, L("界面语言", "Language"), 132)
+	langCombo, _ := walk.NewComboBox(langRow)
+	_ = langCombo.SetModel([]string{languageLabel(langEN), languageLabel(langZH)})
+	_ = langCombo.SetMinMaxSize(walk.Size{Width: 170}, walk.Size{Width: 170})
+	curLang := normalizeLang(a.cfg.Settings.Language)
+	if curLang == langZH {
+		langCombo.SetCurrentIndex(1)
+	} else {
+		langCombo.SetCurrentIndex(0)
+	}
+	langHint := newDarkText(langRow, L("切换语言后应用会自动重启", "The app restarts after switching"))
+	if a.fontSmall != nil {
+		langHint.SetFont(a.fontSmall)
+	}
+	_, _ = walk.NewHSpacer(langRow)
+
+	pathsBox, _ := newDarkGroup(dlg, L("目录", "Folders"))
+	comfyEdit := dialogDirRow(pathsBox, dlg, L("ComfyUI 模型目录", "ComfyUI models"), a.cfg.Settings.ComfyModelsDir)
+	workEdit := dialogDirRow(pathsBox, dlg, L("工作目录（tela）", "Work dir (tela)"), a.cfg.Settings.WorkDir)
+	outEdit := dialogDirRow(pathsBox, dlg, L("视频输出目录", "Video output folder"), a.cfg.Settings.OutputDir)
+	promptRow, promptBox := newRow(pathsBox)
+	newFixedDarkText(promptRow, L("提示词下一个编号", "Next prompt number"), 132)
+	promptNextEdit, _ := walk.NewNumberEdit(promptRow)
+	applyDarkInput(dlg, promptNextEdit)
+	_ = promptNextEdit.SetRange(1, 999999)
+	_ = promptNextEdit.SetDecimals(0)
+	_ = promptNextEdit.SetMinMaxSize(walk.Size{Width: 90}, walk.Size{Width: 90})
+	promptNextEdit.SetValue(float64(a.cfg.UI.PromptSaveNext))
+	promptHint := newDarkText(promptRow, L("保存到 prompts/saved；文件名前缀使用主窗口“文件名前缀”", "Saved to prompts/saved; uses the main window File prefix"))
+	if a.fontSmall != nil {
+		promptHint.SetFont(a.fontSmall)
+	}
+	_, _ = walk.NewHSpacer(promptRow)
+	_ = promptBox.SetStretchFactor(promptHint, 1)
+	note := newDarkText(pathsBox, L("ComfyUI 目录只读使用；tela 的模型、缓存与 spill 都写在工作目录下。",
+		"The ComfyUI folder is read-only; tela models, cache and spill live under the work dir."))
+	_ = note
+
+	docBox, docLayout := newDarkGroup(dlg, L("环境检查 tela doctor", "Environment check (tela doctor)"))
+	docHint := newDarkText(docBox, L("检查 GPU、模型根目录、文本编码器、VAE、LoRA 与 ffmpeg。若出现 missing / not found，可先下载缺失模型。",
+		"Checks the GPU, model roots, text encoder, VAE, LoRA and ffmpeg. If anything is missing, download the missing models first."))
+	_ = docHint
+	docRow, docRowBox := newRow(docBox)
+	runDocBtn := newButton(docRow, L("运行 tela doctor", "Run tela doctor"), 148)
+	dlBtn := newButton(docRow, L("下载缺失模型", "Download missing models"), 152)
+	docStatus := newDarkText(docRow, L("未运行", "Not run"))
+	_ = docRowBox.SetStretchFactor(docStatus, 1)
+	docOut := newMultiText(docBox, 210)
+	_ = docOut.SetReadOnly(true)
+	if f := newMonoFont(); f != nil {
+		docOut.SetFont(f)
+		dlg.AddDisposable(f)
+	}
+	_ = docLayout.SetStretchFactor(docOut, 1)
+	_ = root.SetStretchFactor(docBox, 1)
+
+	btnRow, btnBox := newRow(dlg)
+	spacer := newDarkText(btnRow, "")
+	_ = btnBox.SetStretchFactor(spacer, 1)
+	saveBtn := newButton(btnRow, L("保存", "Save"), 100)
+	cancelBtn := newButton(btnRow, L("取消", "Cancel"), 100)
+	_ = dlg.SetDefaultButton(saveBtn)
+	_ = dlg.SetCancelButton(cancelBtn)
+	cancelBtn.Clicked().Attach(func() { dlg.Cancel() })
+
+	buildCurrent := func() Settings {
+		s := a.cfg.Settings
+		s.ComfyModelsDir = strings.TrimSpace(comfyEdit.Text())
+		s.WorkDir = strings.TrimSpace(workEdit.Text())
+		s.OutputDir = strings.TrimSpace(outEdit.Text())
+		if langCombo.CurrentIndex() == 1 {
+			s.Language = string(langZH)
+		} else {
+			s.Language = string(langEN)
+		}
+		return s
+	}
+
+	runDocBtn.Clicked().Attach(func() {
+		runDoctorInto(dlg, buildCurrent(), docOut, docStatus, runDocBtn)
+	})
+	dlBtn.Clicked().Attach(func() {
+		a.showDownloadDialog(dlg, buildCurrent(), &doctorRefresh{
+			dlg:    dlg,
+			out:    docOut,
+			status: docStatus,
+			btn:    runDocBtn,
+		})
+	})
+
+	if autoDoctor {
+		runDoctorInto(dlg, buildCurrent(), docOut, docStatus, runDocBtn)
+	}
+
+	restart := false
+	saveBtn.Clicked().Attach(func() {
+		s := buildCurrent()
+		if s.WorkDir == "" || s.OutputDir == "" {
+			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("工作目录和视频输出目录不能为空。",
+				"Work dir and video output folder cannot be empty."), walk.MsgBoxOK|walk.MsgBoxIconWarning)
+			return
+		}
+		if !dirExists(s.WorkDir) {
+			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("工作目录不存在：\n", "Work dir does not exist:\n")+s.WorkDir, walk.MsgBoxOK|walk.MsgBoxIconWarning)
+			return
+		}
+		exe := s.ExePath()
+		if !fileExists(exe) {
+			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("工作目录下找不到 tela 可执行文件：\n",
+				"tela executable not found under the work dir:\n")+exe+L("\n\n正确的工作目录里应当有 bin\\tela.exe。",
+				"\n\nThe work dir should contain bin\\tela.exe."), walk.MsgBoxOK|walk.MsgBoxIconWarning)
+			return
+		}
+		if s.ComfyModelsDir != "" && !dirExists(s.ComfyModelsDir) {
+			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("ComfyUI 模型目录不存在：\n",
+				"ComfyUI models folder does not exist:\n")+s.ComfyModelsDir, walk.MsgBoxOK|walk.MsgBoxIconWarning)
+			return
+		}
+		if err := ensureDir(s.OutputDir); err != nil {
+			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("无法创建视频输出目录：\n",
+				"Cannot create the video output folder:\n")+err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
+			return
+		}
+		next := int(promptNextEdit.Value())
+		if next < 1 {
+			next = 1
+		}
+		oldLang := normalizeLang(a.cfg.Settings.Language)
+		a.cfg.Settings = s
+		a.collectUI()
+		a.cfg.UI.PromptSaveNext = next
+		if err := saveConfig(a.cfgPath, a.cfg); err != nil {
+			walk.MsgBox(dlg, L("保存配置失败", "Could not save settings"), err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
+			return
+		}
+		_ = a.outDirEdit.SetText(s.OutputDir)
+		a.refreshHeader()
+		a.refreshOutputPreview()
+		a.setStatus(L("设置已保存", "Settings saved"))
+		restart = normalizeLang(s.Language) != oldLang
+		dlg.Accept()
+	})
+
+	_ = dlg.SetSize(walk.Size{Width: 920, Height: 720})
+	dlg.Run()
+	if restart {
+		a.restartApp()
+	}
+}
+
+// restartApp launches a fresh copy with the new interface language and exits.
+func (a *App) restartApp() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(exe)
+	cmd.Dir = filepath.Dir(exe)
+	if err := cmd.Start(); err != nil {
+		walkMsgErr(a, L("无法重启", "Could not restart"), err.Error())
+		return
+	}
+	a.closing = true
+	a.mw.Close()
+}
+
+func dialogDirRow(parent walk.Container, owner walk.Form, label, value string) *walk.LineEdit {
+	row, box := newRow(parent)
+	newFixedDarkText(row, label, 132)
+	edit, _ := walk.NewLineEdit(row)
+	applyDarkInput(owner, edit)
+	_ = edit.SetText(value)
+	_ = edit.SetMinMaxSize(walk.Size{Width: 200}, walk.Size{})
+	btn := newButton(row, L("浏览…", "Browse…"), 62)
+	btn.Clicked().Attach(func() { browseDir(owner, edit) })
+	_ = box.SetStretchFactor(edit, 1)
+	return edit
+}
+
+// runDoctorInto runs "tela doctor" with the settings currently typed in the dialog.
+func runDoctorInto(dlg *walk.Dialog, s Settings, out *walk.TextEdit, status *walk.Label, btn *walk.PushButton) {
+	exe := s.ExePath()
+	if !fileExists(exe) {
+		_ = out.SetText(L("找不到 tela 可执行文件：\r\n", "tela executable not found:\r\n") + exe +
+			L("\r\n\r\n请检查“工作目录”是否指向 tela 安装目录（其中应包含 bin\\tela.exe）。",
+				"\r\n\r\nCheck that the work dir points at the tela install (it should contain bin\\tela.exe)."))
+		_ = status.SetText(L("无法运行：找不到 tela.exe", "Cannot run: tela.exe not found"))
+		return
+	}
+
+	btn.SetEnabled(false)
+	_ = status.SetText(L("运行中…", "Running…"))
+
+	// Warn early when the engine cannot even load: a copied folder without the
+	// C++ runtime fails with an opaque Windows error otherwise.
+	warn := ""
+	if miss := missingVCRuntime(s); len(miss) > 0 {
+		warn = L("⚠ 未找到 Microsoft C++ 运行库：", "⚠ Microsoft C++ runtime not found: ") + strings.Join(miss, ", ") +
+			L("\r\n渲染会失败；请安装 VC++ 2015-2022 x64 运行库，或把绿色包 bin\\ 里的 DLL 放到 tela.exe 旁边。\r\n\r\n",
+				"\r\nrendering will fail; install the VC++ 2015-2022 x64 redistributable or copy the DLLs from the package's bin\\ next to tela.exe.\r\n\r\n")
+	}
+	_ = out.SetText(warn + L("正在运行 tela doctor，请稍候…\r\n", "Running tela doctor, please wait…\r\n"))
+
+	cmd := exec.Command(exe, "doctor")
+	if dirExists(s.WorkDir) {
+		cmd.Dir = s.WorkDir
+	}
+	cmd.Env = s.Env()
+	cmd.SysProcAttr = hiddenProcAttr()
+
+	var closed int32
+	dlg.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
+		atomic.StoreInt32(&closed, 1)
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Start(); err != nil {
+		_ = out.SetText(warn + L("启动 tela doctor 失败：\r\n", "Could not start tela doctor:\r\n") + err.Error() + vcRuntimeHint(missingVCRuntime(s)))
+		_ = status.SetText(L("启动失败", "Startup failed"))
+		btn.SetEnabled(true)
+		return
+	}
+
+	go func() {
+		err := cmd.Wait()
+		if atomic.LoadInt32(&closed) == 1 {
+			return
+		}
+
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				code = -1
+			}
+		}
+		text := normalizeDoctorOutput(buf.String())
+		if strings.TrimSpace(text) == "" {
+			text = L("（doctor 没有输出）", "(doctor produced no output)")
+		}
+		verdict := doctorVerdict(text, code)
+
+		dlg.Synchronize(func() {
+			_ = out.SetText(warn + text + "\r\n\r\n" + verdict + "\r\n")
+			out.SetTextSelection(0, 0)
+			out.ScrollToCaret()
+			if code == 0 {
+				_ = status.SetText(L("检查通过（exit=0）", "Passed (exit=0)"))
+			} else {
+				_ = status.SetText(fmt.Sprintf(L("发现问题（exit=%d），请看下方日志", "Issues found (exit=%d); see the log below"), code))
+			}
+			btn.SetEnabled(true)
+		})
+	}()
+}
+
+func normalizeDoctorOutput(s string) string {
+	s = ansiRe.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+func doctorVerdict(text string, code int) string {
+	low := strings.ToLower(text)
+	var notes []string
+	if strings.Contains(low, "unsupported") || strings.Contains(low, "not supported") || strings.Contains(low, "no compatible") {
+		notes = append(notes, L("GPU/算力似乎不受支持，请确认显卡驱动是最新的。",
+			"The GPU/compute capability looks unsupported; make sure the driver is current."))
+	}
+	if strings.Contains(low, "ffmpeg=missing") || (strings.Contains(low, "ffmpeg") && strings.Contains(low, "missing")) {
+		notes = append(notes, L("没有找到 ffmpeg（视频预览缩略图需要）。本发行包应自带 bin\\ffmpeg.exe；若缺失请重新解压完整包，或把 ffmpeg.exe 放进 bin\\。",
+			"ffmpeg was not found (needed for video preview thumbnails). This package should include bin\\ffmpeg.exe; re-extract the full package or place ffmpeg.exe in bin\\."))
+	}
+	if strings.Contains(low, "no checkpoints") || strings.Contains(low, "0 checkpoints") {
+		notes = append(notes, L("没有找到 checkpoint，请检查 ComfyUI 模型目录下的 diffusion_models/。",
+			"No checkpoints found; check diffusion_models/ under the ComfyUI models folder."))
+	}
+	if code != 0 {
+		notes = append(notes, fmt.Sprintf(L("doctor 退出码为 %d，请按上面的报错修正后重试。",
+			"doctor exited with %d; fix the errors above and retry."), code))
+	}
+	if len(notes) == 0 {
+		if code == 0 {
+			return L("结论：检查通过，可以开始生成。", "Verdict: all checks passed, ready to render.")
+		}
+		return L("结论：doctor 正常结束。", "Verdict: doctor finished normally.")
+	}
+	return L("结论：\n- ", "Verdict:\n- ") + strings.Join(notes, "\n- ")
+}
+
+// --- command preview ---------------------------------------------------
+
+func (a *App) showCommandDialog(p *plan) {
+	dlg, err := walk.NewDialog(a.mw)
+	if err != nil {
+		walkMsgErr(a, L("无法打开命令预览", "Cannot open command preview"), err.Error())
+		return
+	}
+	dlg.SetTitle(L("命令预览", "Command preview"))
+	applyDarkForm(dlg)
+	_ = dlg.SetMinMaxSize(walk.Size{Width: 980, Height: 520}, walk.Size{})
+	root := walk.NewVBoxLayout()
+	root.SetMargins(walk.Margins{HNear: 12, VNear: 10, HFar: 12, VFar: 10})
+	root.SetSpacing(8)
+	_ = dlg.SetLayout(root)
+
+	body := p.Display + "\r\n\r\n" + L("提示词文件：\r\n", "Prompt file:\r\n") + p.PromptPath +
+		"\r\n\r\n" + L("输出文件：\r\n", "Output file:\r\n") + p.OutPath
+	te := newMultiText(dlg, 260)
+	_ = te.SetReadOnly(true)
+	_ = te.SetText(body)
+	if f := newMonoFont(); f != nil {
+		te.SetFont(f)
+		dlg.AddDisposable(f)
+	}
+	_ = root.SetStretchFactor(te, 1)
+
+	row, box := newRow(dlg)
+	spacer := newDarkText(row, "")
+	_ = box.SetStretchFactor(spacer, 1)
+	copyBtn := newButton(row, L("复制命令", "Copy command"), 112)
+	closeBtn := newButton(row, L("关闭", "Close"), 100)
+	_ = dlg.SetDefaultButton(closeBtn)
+	_ = dlg.SetCancelButton(closeBtn)
+	copyBtn.Clicked().Attach(func() {
+		if err := walk.Clipboard().SetText(p.Display); err == nil {
+			copyBtn.SetText(L("已复制", "Copied"))
+		}
+	})
+	closeBtn.Clicked().Attach(func() { dlg.Accept() })
+
+	_ = dlg.SetSize(walk.Size{Width: 980, Height: 520})
+	dlg.Run()
+}
