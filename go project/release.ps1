@@ -1,7 +1,7 @@
 ﻿param(
 	[string]$Root = 'D:\tela\tela-easyui',
 	[string]$Out = 'D:\tela\release',
-	[string]$Version = '0.1.3',
+	[string]$Version = '0.1.4',
 	[switch]$SkipBuild,
 	[switch]$IncludeModels,
 	[switch]$Zip

@@ -4,7 +4,7 @@
 
 **面向 [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) 与 MiniMax-H3 的便携、零界面显存占用的原生 Windows 桌面 GUI。**
 
-[![Release v0.1.3](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
+[![Release v0.1.4](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Windows x64](docs/assets/badges/platform.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Built with Go/Win32](docs/assets/badges/built-with-go.svg)](https://golang.org/)
 [![Apache-2.0](docs/assets/badges/license.svg)](LICENSE)
@@ -113,7 +113,7 @@
 - 架构与构建说明：`go project/ARCHITECTURE.md`
 - 变更记录 / 模型版本锁定：`go project/DEVELOPMENT_LOG.md`
 - 打包脚本：`go project/release.ps1`
-- GUI 版本：`0.1.3`；内置引擎：`sfumato tela 0.5.22 (abi v5)`
+- GUI 版本：`0.1.4`；内置引擎：`sfumato tela 0.5.22 (abi v5)`
 
 ## 🙏 致谢
 

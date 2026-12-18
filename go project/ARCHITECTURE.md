@@ -1,7 +1,7 @@
 # Architecture and developer handoff
 
-Last updated: 2026-12-16  
-Application version: `0.1.3` (GUI)  
+Last updated: 2026-12-17  
+Application version: `0.1.4` (GUI)  
 Bundled engine verified in this workspace: `sfumato tela 0.5.22 (abi v5)`
 
 ## Product overview

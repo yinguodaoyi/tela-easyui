@@ -6,8 +6,18 @@ func TestDefaultLanguageAndOutputPrefix(t *testing.T) {
 	if got := DefaultSettings().Language; got != "en" {
 		t.Fatalf("default language = %q, want en", got)
 	}
-	if got := DefaultUI().OutputPrefix; got != "tela-easyui-" {
+	ui := DefaultUI()
+	if got := ui.OutputPrefix; got != "tela-easyui-" {
 		t.Fatalf("default output prefix = %q, want tela-easyui-", got)
+	}
+	// First run should be quick/safe: low resolution and short duration.
+	if ui.Size != "640x384" || ui.Seconds != "5" || ui.Frames != "121" {
+		t.Fatalf("first-run defaults = size:%s seconds:%s frames:%s, want 640x384/5/121", ui.Size, ui.Seconds, ui.Frames)
+	}
+	// LoRA choice is intentionally not pinned in defaults; first run selects a
+	// recommended local LoRA when one is present.
+	if ui.RefLora != "" || ui.FLLora != "" {
+		t.Fatalf("default LoRA choices should be empty, got ref=%q fl=%q", ui.RefLora, ui.FLLora)
 	}
 }
 

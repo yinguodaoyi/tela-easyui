@@ -121,7 +121,9 @@ type UIState struct {
 }
 
 func DefaultUI() UIState {
-	return UIState{Mode: "image", OutputPrefix: "tela-easyui-", PromptSavePrefix: "prompt", PromptSaveNext: 1, Size: "0.92mp", Orientation: "auto", Vram: "auto", Frames: "73", Seconds: "3", Seed: -1, Audio: true, Upscale: UpscaleState{Mode: "relayvsr-x2"}}
+	// First-run defaults favor a quick first success: 0.25MP + 5s. Existing user
+	// configs keep their saved values (MergeUI only fills empty fields).
+	return UIState{Mode: "image", OutputPrefix: "tela-easyui-", PromptSavePrefix: "prompt", PromptSaveNext: 1, Size: "640x384", Orientation: "auto", Vram: "auto", Frames: "121", Seconds: "5", Seed: -1, Audio: true, Upscale: UpscaleState{Mode: "relayvsr-x2"}}
 }
 
 type Config struct {
@@ -156,13 +158,53 @@ func LoadConfig(path string) Config {
 }
 
 func MergeSettings(s Settings) Settings {
+	return mergeSettingsWithExeDir(s, currentExeDir())
+}
+
+func mergeSettingsWithExeDir(s Settings, exeDir string) Settings {
 	d := DefaultSettings()
-	if strings.TrimSpace(s.ComfyModelsDir) == "" || !DirExists(s.ComfyModelsDir) {
-		s.ComfyModelsDir = d.ComfyModelsDir
+	portableRoot := ""
+	if exeDir != "" && FileExists(filepath.Join(exeDir, "bin", "tela.exe")) {
+		portableRoot = exeDir
 	}
-	if strings.TrimSpace(s.WorkDir) == "" || !FileExists(filepath.Join(s.WorkDir, "bin", "tela.exe")) {
-		if strings.TrimSpace(s.TelaExe) == "" || !FileExists(s.TelaExe) {
-			s.WorkDir, s.TelaExe = d.WorkDir, ""
+
+	if portableRoot != "" {
+		// Portable/green mode: the app folder is self-contained and may be moved.
+		// Keep paths anchored to the current exe directory unless the user has an
+		// explicit external TelaExe outside both old and new portable roots.
+		oldWork := strings.TrimSpace(s.WorkDir)
+		externalExe := strings.TrimSpace(s.TelaExe)
+		customExternal := externalExe != "" && FileExists(externalExe) &&
+			!isSameOrSubPath(externalExe, oldWork) && !isSameOrSubPath(externalExe, portableRoot)
+		if !customExternal {
+			s.WorkDir = portableRoot
+			s.TelaExe = ""
+			s.OutputDir = relocatePortablePath(s.OutputDir, oldWork, portableRoot, "outputs")
+			s.ComfyModelsDir = relocatePortableComfyModels(s.ComfyModelsDir, oldWork, portableRoot, d.ComfyModelsDir)
+		}
+	} else {
+		if strings.TrimSpace(s.ComfyModelsDir) == "" || !DirExists(s.ComfyModelsDir) {
+			s.ComfyModelsDir = d.ComfyModelsDir
+		}
+		if strings.TrimSpace(s.WorkDir) == "" || !FileExists(filepath.Join(s.WorkDir, "bin", "tela.exe")) {
+			if strings.TrimSpace(s.TelaExe) == "" || !FileExists(s.TelaExe) {
+				s.WorkDir, s.TelaExe = d.WorkDir, ""
+			}
+		}
+		if strings.TrimSpace(s.OutputDir) == "" {
+			s.OutputDir = filepath.Join(s.WorkDir, "outputs")
+		}
+	}
+
+	if strings.TrimSpace(s.ComfyModelsDir) == "" {
+		s.ComfyModelsDir = d.ComfyModelsDir
+	} else if !DirExists(s.ComfyModelsDir) {
+		// In portable mode, keep an app-owned models path so a moved green install
+		// doesn't fall back to an old/external location just because the folder
+		// hasn't been recreated yet.
+		portableOwned := portableRoot != "" && (samePath(s.ComfyModelsDir, filepath.Join(portableRoot, "models")) || isSameOrSubPath(s.ComfyModelsDir, portableRoot))
+		if !portableOwned {
+			s.ComfyModelsDir = d.ComfyModelsDir
 		}
 	}
 	if strings.TrimSpace(s.OutputDir) == "" {
@@ -170,6 +212,98 @@ func MergeSettings(s Settings) Settings {
 	}
 	s.Language = NormalizeLanguage(s.Language)
 	return s
+}
+
+func currentExeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	low := strings.ToLower(dir)
+	if strings.Contains(low, `\go-build`) || strings.Contains(low, `\temp\`) {
+		return ""
+	}
+	return dir
+}
+
+func normalizePathForCompare(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = filepath.Clean(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = filepath.Clean(abs)
+	}
+	// Windows paths are case-insensitive.
+	return strings.ToLower(p)
+}
+
+func samePath(a, b string) bool {
+	aa := normalizePathForCompare(a)
+	bb := normalizePathForCompare(b)
+	return aa != "" && aa == bb
+}
+
+func isSameOrSubPath(path, root string) bool {
+	p := normalizePathForCompare(path)
+	r := normalizePathForCompare(root)
+	if p == "" || r == "" {
+		return false
+	}
+	if p == r {
+		return true
+	}
+	rel, err := filepath.Rel(r, p)
+	if err != nil {
+		return false
+	}
+	rel = filepath.Clean(rel)
+	return rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".."
+}
+
+func relocatePortablePath(path, oldRoot, newRoot, defaultChild string) string {
+	path = strings.TrimSpace(path)
+	def := filepath.Join(newRoot, defaultChild)
+	if path == "" {
+		return def
+	}
+	if samePath(path, def) {
+		return def
+	}
+	oldRoot = strings.TrimSpace(oldRoot)
+	if oldRoot == "" || samePath(oldRoot, newRoot) {
+		// No old root to migrate from; keep explicit path.
+		return path
+	}
+	// Migrate paths that belonged to the old portable root.
+	if samePath(path, filepath.Join(oldRoot, defaultChild)) || isSameOrSubPath(path, oldRoot) {
+		rel, err := filepath.Rel(oldRoot, path)
+		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			return filepath.Join(newRoot, rel)
+		}
+		return def
+	}
+	// Keep explicit external/custom paths.
+	return path
+}
+
+func relocatePortableComfyModels(path, oldRoot, newRoot, defaultValue string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return defaultValue
+	}
+	// Common portable default: <root>\models.
+	if oldRoot != "" && (samePath(path, filepath.Join(oldRoot, "models")) || isSameOrSubPath(path, filepath.Join(oldRoot, "models"))) {
+		return relocatePortablePath(path, oldRoot, newRoot, "models")
+	}
+	// If the path was inside the old portable root, move it with the app.
+	if oldRoot != "" && isSameOrSubPath(path, oldRoot) {
+		return relocatePortablePath(path, oldRoot, newRoot, "models")
+	}
+	// External/shared ComfyUI dirs (or any other custom path) are preserved.
+	return path
 }
 
 func MergeUI(u UIState) UIState {
