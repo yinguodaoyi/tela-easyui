@@ -13,4 +13,8 @@ release/
 telah3-config.json
 go project/telah3.exe
 
+# 本地运行时队列状态与临时交接文档：不进版本库
+go project/telah3-queue.json
+go project/HANDOFF_*.md
+
 # 随包分发的运行时资源保持入库：assets/ include/ lib/ presets/
