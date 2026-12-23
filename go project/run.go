@@ -1,9 +1,8 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"telah3/internal/core"
+	"telah3/internal/engine"
+	"telah3/internal/engine/oneshot"
 )
 
 const (
@@ -44,11 +45,13 @@ type planInput struct {
 	vram        string
 	frames      int
 	seed        int
-	audio       bool
+	audio       bool   // legacy: kept for guiTest compat
+	audioMode   string // none|generate|voiceRef|track (Phase 5.5)
 	prefix      string
 	lora        loraOption
 	upscaleMode string
 	videoPath   string
+	outPath     string // fixed output path (queue tasks); empty = auto-number
 }
 
 type plan = core.RenderPlan
@@ -159,13 +162,51 @@ func buildPlan(s Settings, in planInput) (*plan, error) {
 	}
 	args = append(args, "--frames", strconv.Itoa(frames))
 	args = append(args, "--seed", strconv.Itoa(in.seed))
-	if !in.audio || isImage {
+	// Audio mode (Phase 5.5):
+	//   none     → --audio none
+	//   generate → --audio generate (explicit T2V speech)
+	//   voiceRef → audio files stay as --ref (timbre) + --audio generate
+	//   track    → first audio file becomes --audio <path> (dubbing track)
+	am := in.audioMode
+	if am == "" {
+		if in.audio {
+			am = "generate"
+		} else {
+			am = "none"
+		}
+	}
+	if isImage {
+		am = "none"
+	}
+	var trackAudioPath string // set when mode=track
+	switch am {
+	case "none":
 		args = append(args, "--audio", "none")
+	case "generate":
+		args = append(args, "--audio", "generate")
+	case "voiceRef":
+		args = append(args, "--audio", "generate")
+	case "track":
+		// First audio file becomes the output track; rest ignored.
+		for _, a := range in.audios {
+			if strings.TrimSpace(a) != "" {
+				trackAudioPath = strings.TrimSpace(a)
+				break
+			}
+		}
+		if trackAudioPath != "" {
+			args = append(args, "--audio", trackAudioPath)
+		} else {
+			args = append(args, "--audio", "generate")
+		}
 	}
 
 	args = appendRefs(args, in.images)
 	args = appendRefs(args, in.videos)
-	args = appendRefs(args, in.audios)
+	// In track mode, the audio file went to --audio, not --ref.
+	if am != "track" {
+		args = appendRefs(args, in.audios)
+	}
 	if in.mode == "fl2va" {
 		if strings.TrimSpace(in.firstFrame) != "" {
 			args = append(args, "--first-frame", strings.TrimSpace(in.firstFrame))
@@ -177,9 +218,13 @@ func buildPlan(s Settings, in planInput) (*plan, error) {
 	args = append(args, "--prompt", "@"+promptPath)
 	args = append(args, vramArgs(in.vram)...)
 
-	outPath, err := nextOutputPath(s.OutputDir, in.prefix, outputExt(isImage))
-	if err != nil {
-		return nil, err
+	outPath := in.outPath
+	if strings.TrimSpace(outPath) == "" {
+		var err error
+		outPath, err = nextOutputPath(s.OutputDir, in.prefix, outputExt(isImage))
+		if err != nil {
+			return nil, err
+		}
 	}
 	args = append(args, "-o", outPath)
 
@@ -431,10 +476,11 @@ func (a *App) currentInput() (planInput, error) {
 		vram:        vramValueAt(a.vramCombo.CurrentIndex()),
 		seed:        int(a.seedEdit.Value()),
 		audio:       a.audioChk.Checked(),
+		audioMode:   audioModeAtIndex(a.audioModeCombo.CurrentIndex()),
 		prefix:      a.prefixEdit.Text(),
 		lora:        a.selectedLora(),
 	}
-	frames, err := strconv.Atoi(strings.TrimSpace(a.framesCombo.Text()))
+	frames, err := strconv.Atoi(strings.TrimSpace(a.framesEdit.Text()))
 	if err != nil {
 		return in, fmt.Errorf(L("帧数不是整数", "Frame count is not an integer"))
 	}
@@ -470,43 +516,58 @@ func (a *App) currentInput() (planInput, error) {
 		in.seed = 1
 		in.prefix = "guitest"
 		in.audio = true
+		in.audioMode = "generate"
 	}
 	return in, nil
 }
 
 func (a *App) startRender() {
 	if a.isRunning() {
-		walkMsgInfo(a, L("正在生成", "Already rendering"), L("当前已有一条视频在生成，请先等待完成或点击“停止”。",
+		walkMsgInfo(a, L("姝ｅ湪鐢熸垚", "Already rendering"), L("褰撳墠宸叉湁涓€鏉¤棰戝湪鐢熸垚锛岃鍏堢瓑寰呭畬鎴愭垨鐐瑰嚮鈥滃仠姝⑩€濄€?",
 			"A video is already rendering. Wait for it to finish or click Stop."))
+		return
+	}
+	// Phase 5: block oneshot while queue is running.
+	if a.queueSvc != nil {
+		if st := a.queueSvc.Status(); !st.OneshotAllowed {
+			walkMsgInfo(a, L("队列运行中", "Queue running"), L("任务队列正在运行，oneshot 渲染已禁用。请暂停队列后再手动生成。",
+				"Task queue is running; oneshot render is disabled. Pause the queue first."))
+			return
+		}
+	}
+	// Phase 5.5: the queue page has no renderable input.
+	if a.mode() == modeQueue {
+		walkMsgInfo(a, L("任务队列", "Task queue"), L("队列页没有可生成的任务。请切到功能页（生成图片/参考视频/首尾帧/超分）再点“开始生成”。",
+			"The queue page has no renderable task. Switch to a workflow page first."))
 		return
 	}
 	in, err := a.currentInput()
 	if err != nil {
 		if a.guiTest {
-			a.finishGuiTest(false, "参数有误："+err.Error(), "")
+			a.finishGuiTest(false, "鍙傛暟鏈夎锛?"+err.Error(), "")
 			return
 		}
-		walkMsgErr(a, L("参数有误", "Invalid settings"), err.Error())
+		walkMsgErr(a, L("鍙傛暟鏈夎", "Invalid settings"), err.Error())
 		return
 	}
 	p, err := buildPlan(a.cfg.Settings, in)
 	if err != nil {
 		if a.guiTest {
-			a.finishGuiTest(false, "无法生成："+err.Error(), "")
+			a.finishGuiTest(false, "鏃犳硶鐢熸垚锛?"+err.Error(), "")
 			return
 		}
-		walkMsgErr(a, L("无法生成", "Cannot render"), err.Error())
+		walkMsgErr(a, L("鏃犳硶鐢熸垚", "Cannot render"), err.Error())
 		return
 	}
 
 	if miss := missingVCRuntime(a.cfg.Settings); len(miss) > 0 {
-		msg := L("渲染引擎无法启动：缺少 Microsoft C++ 运行库。",
+		msg := L("娓叉煋寮曟搸鏃犳硶鍚姩锛氱己灏?Microsoft C++ 杩愯搴撱€?",
 			"The render engine cannot start: Microsoft C++ runtime files are missing.") + vcRuntimeHint(miss)
 		if a.guiTest {
 			a.finishGuiTest(false, msg, "")
 			return
 		}
-		walkMsgErr(a, L("缺少运行库", "Missing runtime"), msg)
+		walkMsgErr(a, L("缂哄皯杩愯搴?", "Missing runtime"), msg)
 		return
 	}
 
@@ -519,76 +580,43 @@ func (a *App) startRender() {
 	a.running = true
 	a.stopping = false
 	a.runStart = time.Now()
-	a.lastLine = L("已启动，正在加载权重…", "Started, loading weights…")
+	a.lastLine = L("宸插惎鍔紝姝ｅ湪鍔犺浇鏉冮噸鈥?", "Started, loading weights鈥?")
 	a.mu.Unlock()
 
-	a.enqueue(logEvent{text: "\r\n===== " + time.Now().Format("15:04:05") + L(" 开始生成 =====\r\n", " render started =====\r\n"), last: L("开始生成", "Render started")})
-	meta := L("输出文件：", "Output file: ") + p.OutPath + "\r\n"
+	a.enqueue(logEvent{text: "\r\n===== " + time.Now().Format("15:04:05") + L(" 寮€濮嬬敓鎴?=====\r\n", " render started =====\r\n"), last: L("寮€濮嬬敓鎴?", "Render started")})
+	meta := L("杈撳嚭鏂囦欢锛?", "Output file: ") + p.OutPath + "\r\n"
 	if p.PromptPath != "" {
-		meta = L("提示词文件：", "Prompt file: ") + p.PromptPath + "\r\n" + meta
+		meta = L("鎻愮ず璇嶆枃浠讹細", "Prompt file: ") + p.PromptPath + "\r\n" + meta
 	}
 	if p.TempOutPath != "" {
-		meta += L("超分后会转换为 24 fps。", "The upscaled result will be converted to 24 fps.") + "\r\n"
+		meta += L("瓒呭垎鍚庝細杞崲涓?24 fps銆?", "The upscaled result will be converted to 24 fps.") + "\r\n"
 	}
-	a.enqueue(logEvent{text: "> " + p.Display + "\r\n" + meta + "\r\n", last: L("启动 tela", "Starting tela")})
+	a.enqueue(logEvent{text: "> " + p.Display + "\r\n" + meta + "\r\n", last: L("鍚姩 tela", "Starting tela")})
 
-	cmd := exec.Command(p.Exe, p.Args...)
-	cmd.Dir = a.cfg.Settings.WorkDir
-	cmd.Env = a.cfg.Settings.Env()
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow | createNewProcessGroup,
-	}
-
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	cmd.Stderr = pw
-
-	if err := cmd.Start(); err != nil {
-		pw.Close()
+	backend := oneshot.New(oneshot.Options{WorkDir: a.cfg.Settings.WorkDir, Env: a.cfg.Settings.Env(), OnLine: func(line string) {
+		a.enqueue(logEvent{text: "  " + line + "\r\n", last: line})
+	}})
+	job, err := backend.Submit(context.Background(), engine.JobSpec{Plan: *p})
+	if err != nil {
 		a.mu.Lock()
 		a.running = false
 		a.cmd = nil
+		a.runJob = nil
 		a.mu.Unlock()
 		a.setRunButtons(false)
-		a.enqueue(logEvent{final: &finalInfo{status: L("启动失败：", "Startup failed: ") + err.Error(), text: "\r\n" + L("启动失败：", "Startup failed: ") + err.Error() + "\r\n"}})
+		a.enqueue(logEvent{final: &finalInfo{status: L("鍚姩澶辫触锛?", "Startup failed: ") + err.Error(), text: "\r\n" + L("鍚姩澶辫触锛?", "Startup failed: ") + err.Error() + "\r\n"}})
 		return
 	}
 
 	a.mu.Lock()
-	a.cmd = cmd
+	a.runJob = job
+	a.cmd = nil
 	a.mu.Unlock()
 
-	pumpDone := make(chan struct{})
 	go func() {
-		a.pumpOutput(pr)
-		close(pumpDone)
-	}()
-	go func() {
-		err := cmd.Wait()
-		pw.Close()
-		<-pumpDone
+		_, err := job.Wait(context.Background())
 		a.finishRun(p, err)
 	}()
-}
-
-func (a *App) pumpOutput(r io.Reader) {
-	br := bufio.NewReaderSize(r, 64*1024)
-	for {
-		chunk, err := br.ReadString('\n')
-		if chunk != "" {
-			for _, line := range strings.FieldsFunc(chunk, func(c rune) bool { return c == '\r' || c == '\n' }) {
-				line = cleanLine(line)
-				if line == "" {
-					continue
-				}
-				a.enqueue(logEvent{text: "  " + line + "\r\n", last: line})
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
 }
 
 func (a *App) finishRun(p *plan, err error) {
@@ -610,6 +638,7 @@ func (a *App) finishRun(p *plan, err error) {
 	stopped := a.stopping
 	a.running = false
 	a.cmd = nil
+	a.runJob = nil
 	elapsed := time.Since(a.runStart)
 	a.mu.Unlock()
 
@@ -676,27 +705,40 @@ func (a *App) convertUpscaleFPS(p *plan) error {
 func (a *App) stopRun() {
 	a.mu.Lock()
 	cmd := a.cmd
-	if cmd == nil || cmd.Process == nil || a.stopping {
+	job := a.runJob
+	if ((cmd == nil || cmd.Process == nil) && job == nil) || a.stopping {
 		a.mu.Unlock()
 		return
 	}
 	a.stopping = true
-	pid := cmd.Process.Pid
+	pid := 0
+	if cmd != nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	a.mu.Unlock()
 
-	a.enqueue(logEvent{text: "\r\n" + L("正在停止（taskkill /T /F）…", "Stopping (taskkill /T /F)…") + "\r\n", last: L("正在停止", "Stopping")})
-	kill := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
-	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
-	if err := kill.Run(); err != nil {
-		_ = cmd.Process.Kill()
+	a.enqueue(logEvent{text: "\r\n" + L("姝ｅ湪鍋滄锛坱askkill /T /F锛夆€?", "Stopping (taskkill /T /F)鈥?") + "\r\n", last: L("姝ｅ湪鍋滄", "Stopping")})
+	if job != nil {
+		_ = job.Cancel()
+	}
+	if cmd != nil && cmd.Process != nil && pid > 0 {
+		kill := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+		if err := kill.Run(); err != nil {
+			_ = cmd.Process.Kill()
+		}
 	}
 }
 
 func (a *App) killForExit() {
 	a.mu.Lock()
 	cmd := a.cmd
+	job := a.runJob
 	a.stopping = true
 	a.mu.Unlock()
+	if job != nil {
+		_ = job.Cancel()
+	}
 	if cmd == nil || cmd.Process == nil {
 		return
 	}

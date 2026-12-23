@@ -15,6 +15,10 @@ import (
 	"unsafe"
 
 	"github.com/lxn/walk"
+
+	"telah3/internal/core"
+	"telah3/internal/engine/router"
+	"telah3/internal/queue"
 )
 
 type App struct {
@@ -22,37 +26,56 @@ type App struct {
 	cfg     Config
 	cfgPath string
 
-	pageHost        *walk.Composite
-	workflowPages   []walk.Widget
-	workflowButtons []*walk.PushButton
-	cardStyleIndex  int
-	activeMode      string
-	buildingMode    string
-	ref             *RefPanel
-	fl              *FLPanel
-	img             *ImgPanel
-	upscale         *UpscalePanel
-	h3Only          []walk.Widget
+	pageHost          *walk.Composite
+	workflowPages     []walk.Widget
+	workflowButtons   []*walk.PushButton
+	cardStyleIndex    int
+	activeMode        string
+	buildingMode      string
+	ref               *RefPanel
+	fl                *FLPanel
+	img               *ImgPanel
+	upscale           *UpscalePanel
+	queuePage         *QueuePage
+	queueSvc          *queue.Service
+	queueRouter       *router.Router
+	h3Only            []walk.Widget
+	imageHiddenRows   []*walk.Composite
+	queueOnlyRows     []walk.Widget
+	oneshotRows       []walk.Widget
+	upscaleHiddenRows []walk.Widget
+	queueHiddenRows   []walk.Widget
 
-	headerLabel   *walk.Label
-	outDirEdit    *walk.LineEdit
-	prefixEdit    *walk.LineEdit
-	sizeCombo     *walk.ComboBox
-	orientCombo   *walk.ComboBox
-	vramCombo     *walk.ComboBox
-	framesCombo   *walk.ComboBox
-	durCombo      *walk.ComboBox
-	durChk        *walk.CheckBox
-	lengthNote    *walk.Label
-	seedEdit      *walk.NumberEdit
-	seedMode      *walk.ComboBox
-	lastFixedSeed int
-	audioChk      *walk.CheckBox
+	headerLabel    *walk.Label
+	outDirEdit     *walk.LineEdit
+	prefixEdit     *walk.LineEdit
+	sizeCombo      *walk.ComboBox
+	orientCombo    *walk.ComboBox
+	vramCombo      *walk.ComboBox
+	framesEdit     *walk.LineEdit
+	durEdit        *walk.LineEdit
+	durChk         *walk.CheckBox
+	lengthNote     *walk.Label
+	seedEdit       *walk.NumberEdit
+	seedMode       *walk.ComboBox
+	lastFixedSeed  int
+	audioChk       *walk.CheckBox
+	audioModeCombo *walk.ComboBox
 
-	runBtn        *walk.PushButton
-	stopBtn       *walk.PushButton
-	navFont       *walk.Font
-	navActiveFont *walk.Font
+	runBtn              *walk.PushButton
+	stopBtn             *walk.PushButton
+	queueAddBtn         *walk.PushButton
+	updateTaskBtn       *walk.PushButton
+	cancelUpdateTaskBtn *walk.PushButton
+	editingTaskID       string
+	viewCmdBtn          *walk.PushButton
+	queueStartBtn       *walk.PushButton
+	queuePauseBtn       *walk.PushButton
+	queueRefreshBtn     *walk.PushButton
+	queueRecycleBox     *walk.ComboBox
+	taskSummary         *walk.TextEdit
+	navFont             *walk.Font
+	navActiveFont       *walk.Font
 
 	loraCombo *walk.ComboBox
 	loraHint  *walk.Label
@@ -78,12 +101,19 @@ type App struct {
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
+	runJob   interface{ Cancel() error }
 	running  bool
 	stopping bool
 	runStart time.Time
 	lastLine string
 
 	closing bool
+
+	queueMu       sync.Mutex
+	queueTasks    []core.TaskRecord
+	queueSelected int
+	queueStatus   queue.Status
+	queueState    core.QueueState
 }
 
 var (
@@ -165,7 +195,10 @@ const (
 	modeFL      = "fl2va"
 	modeImg     = "image"
 	modeUpscale = "upscale"
+	modeQueue   = "queue"
 )
+
+var workflowModes = []string{modeImg, modeRef, modeFL, modeUpscale, modeQueue}
 
 var initialWindowSize = walk.Size{Width: 1830, Height: 1360}
 
@@ -190,6 +223,15 @@ func main() {
 
 	a := &App{cfg: cfg, cfgPath: cfgPath, logCh: make(chan logEvent, 4096)}
 	a.guiTest = os.Getenv("TELA_H3_GUITEST") == "1"
+
+	// Initialize queue service (Phase 5).
+	queueSvc, err := a.initQueueService()
+	if err != nil {
+		walk.MsgBox(nil, L("队列初始化失败", "Queue init failed"), err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
+		return
+	}
+	a.queueSvc = queueSvc
+
 	if err := a.buildUI(); err != nil {
 		walk.MsgBox(nil, L("启动失败", "Startup failed"), err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
 		return
@@ -273,10 +315,12 @@ func (a *App) buildUI() error {
 	settingsBtn := newButton(titleRow, L("设置…", "Settings…"), 84)
 	doctorBtn := newButton(titleRow, L("环境检查", "Check environment"), 104)
 	downloadBtn := newButton(titleRow, L("下载缺失模型", "Download models"), 128)
+	helpBtn := newButton(titleRow, L("帮助", "Help"), 62)
 	openDirBtn := newButton(titleRow, L("打开输出目录", "Open output folder"), 122)
 	settingsBtn.Clicked().Attach(func() { a.showSettingsDialog(false) })
 	doctorBtn.Clicked().Attach(func() { a.showSettingsDialog(true) })
 	downloadBtn.Clicked().Attach(func() { a.showDownloadDialog(a.mw, a.cfg.Settings, nil) })
+	helpBtn.Clicked().Attach(func() { a.showHelpDialog(a.mw) })
 	openDirBtn.Clicked().Attach(func() { a.openOutputDir() })
 
 	// Primary workflow navigation uses standard Walk buttons; the content pages
@@ -288,6 +332,7 @@ func (a *App) buildUI() error {
 		{modeRef, "参考视频", "Reference video"},
 		{modeFL, "首尾帧视频", "First/last frame"},
 		{modeUpscale, "视频超分", "Video upscaling"},
+		{modeQueue, "任务队列", "Task queue"},
 	} {
 		it := item
 		btn := newButton(navRow, L(it.zh, it.en), 176)
@@ -339,6 +384,7 @@ func (a *App) buildUI() error {
 	a.ref = newRefPanel(a, a.pageHost)
 	a.fl = newFLPanel(a, a.pageHost)
 	a.upscale = newUpscalePanel(a, a.pageHost)
+	a.queuePage = newQueuePage(a, a.pageHost)
 
 	right, err := walk.NewComposite(body)
 	if err != nil {
@@ -355,6 +401,7 @@ func (a *App) buildUI() error {
 	setBox, _ := a.newAccentGroup(right, L("任务设置", "Task settings"), "")
 
 	rowOut, _ := newRow(setBox)
+	a.queueHiddenRows = append(a.queueHiddenRows, rowOut)
 	newFixedDarkText(rowOut, L("输出目录", "Output folder"), 74)
 	a.outDirEdit, _ = walk.NewLineEdit(rowOut)
 	applyDarkInput(mw, a.outDirEdit)
@@ -364,6 +411,7 @@ func (a *App) buildUI() error {
 	_, _ = walk.NewHSpacer(rowOut)
 
 	rowName, _ := newRow(setBox)
+	a.oneshotRows = append(a.oneshotRows, rowName)
 	newFixedDarkText(rowName, L("文件名前缀", "File prefix"), 74)
 	a.prefixEdit, _ = walk.NewLineEdit(rowName)
 	applyDarkInput(mw, a.prefixEdit)
@@ -444,32 +492,45 @@ func (a *App) buildUI() error {
 
 	rowLen, _ := newRow(setBox)
 	a.h3Only = append(a.h3Only, rowLen)
-	newFixedDarkText(rowLen, L("时长", "Length"), 44)
-	a.durCombo = newEditableCombo(rowLen, secondsPresets(), 92)
-	_ = a.durCombo.SetToolTipText(L("默认按时长（秒）；最长 "+strconv.Itoa(maxSecondsH3)+" 秒",
-		"Defaults to seconds; maximum "+strconv.Itoa(maxSecondsH3)+" s"))
+	a.imageHiddenRows = append(a.imageHiddenRows, rowLen)
+	newFixedDarkText(rowLen, L("时长(秒)", "Seconds"), 54)
+	a.durEdit, _ = walk.NewLineEdit(rowLen)
+	applyDarkInput(mw, a.durEdit)
+	_ = a.durEdit.SetMinMaxSize(walk.Size{Width: 72}, walk.Size{Width: 72})
+	_ = a.durEdit.SetToolTipText(L("手动输入秒数（默认 5 秒）；最长 "+strconv.Itoa(maxSecondsH3)+" 秒。修改秒数或关键帧会自动换算另一项。",
+		"Type seconds manually (default 5s); maximum "+strconv.Itoa(maxSecondsH3)+" s. Editing seconds or frames recalculates the other."))
 	a.durChk, _ = walk.NewCheckBox(rowLen)
 	_ = a.durChk.SetMinMaxSize(walk.Size{Width: 20}, walk.Size{Width: 20})
-	newDarkText(rowLen, L("按帧数", "By frames"))
-	newFixedDarkText(rowLen, L("帧数", "Frames"), 34)
-	a.framesCombo = newEditableCombo(rowLen, framePresets(), 76)
+	newDarkText(rowLen, L("按关键帧", "By keyframes"))
+	newFixedDarkText(rowLen, L("关键帧", "Keyframes"), 48)
+	a.framesEdit, _ = walk.NewLineEdit(rowLen)
+	applyDarkInput(mw, a.framesEdit)
+	_ = a.framesEdit.SetMinMaxSize(walk.Size{Width: 76}, walk.Size{Width: 76})
+	_ = a.framesEdit.SetToolTipText(L("手动输入关键帧数（首尾/视频帧数）。修改秒数或关键帧会自动换算另一项。",
+		"Type keyframe count manually. Editing seconds or frames recalculates the other."))
 	a.lengthNote = newDarkText(rowLen, "")
 	_ = a.lengthNote.SetMinMaxSize(walk.Size{Width: 78}, walk.Size{})
 	_, _ = walk.NewHSpacer(rowLen)
 
 	rowExtra, _ := newRow(setBox)
 	a.h3Only = append(a.h3Only, rowExtra)
+	a.imageHiddenRows = append(a.imageHiddenRows, rowExtra)
 	a.audioChk, _ = walk.NewCheckBox(rowExtra)
 	_ = a.audioChk.SetMinMaxSize(walk.Size{Width: 20}, walk.Size{Width: 20})
-	newDarkText(rowExtra, L("生成音频", "Generate audio"))
-	_ = a.audioChk.SetToolTipText(L("关闭时传 --audio none；参考视频中的原声仍可作为参考",
-		"When off, passes --audio none; audio in reference videos can still be used"))
+	newDarkText(rowExtra, L("音频", "Audio"))
+	a.audioModeCombo, _ = walk.NewComboBox(rowExtra)
+	_ = a.audioModeCombo.SetModel(audioModeLabels())
+	_ = a.audioModeCombo.SetMinMaxSize(walk.Size{Width: 150}, walk.Size{Width: 150})
+	_ = a.audioModeCombo.SetToolTipText(L("无音频：--audio none；合成语音：--audio generate；音色参考：音频文件作为 --ref 音色 + --audio generate；音轨配音：音频文件作为 --audio <path> 输出音轨（不占 <Audio K> 标签）",
+		"None: --audio none; Generate: --audio generate; Voice ref: audio files as --ref timbre + --audio generate; Track: audio file as --audio <path> output track (no <Audio K> tag)"))
 	_, _ = walk.NewHSpacer(rowExtra)
 
 	// --- run --------------------------------------------------------------
 	runBox, _ := a.newAccentGroup(right, L("任务与输出", "Task and output"), "")
 	rowLora, _ := newRow(runBox)
 	a.h3Only = append(a.h3Only, rowLora)
+	a.oneshotRows = append(a.oneshotRows, rowLora)
+	a.upscaleHiddenRows = append(a.upscaleHiddenRows, rowLora)
 	newFixedDarkText(rowLora, L("加速 LoRA", "Acceleration LoRA"), 84)
 	a.loraCombo, _ = walk.NewComboBox(rowLora)
 	_ = a.loraCombo.SetMinMaxSize(walk.Size{Width: 236}, walk.Size{Width: 236})
@@ -478,6 +539,8 @@ func (a *App) buildUI() error {
 
 	loraHintRow, _ := newRow(runBox)
 	a.h3Only = append(a.h3Only, loraHintRow)
+	a.oneshotRows = append(a.oneshotRows, loraHintRow)
+	a.upscaleHiddenRows = append(a.upscaleHiddenRows, loraHintRow)
 	a.loraHint = newDarkText(loraHintRow, "")
 	if a.fontSmall != nil {
 		a.loraHint.SetFont(a.fontSmall)
@@ -494,12 +557,67 @@ func (a *App) buildUI() error {
 	}
 	a.stopBtn = newButton(rowBtn, L("停止", "Stop"), 74)
 	_ = a.stopBtn.SetMinMaxSize(walk.Size{Width: 74, Height: 34}, walk.Size{Width: 74})
-	cmdBtn := newButton(rowBtn, L("查看命令…", "View command…"), 112)
-	_ = cmdBtn.SetMinMaxSize(walk.Size{Height: 34}, walk.Size{})
+	a.viewCmdBtn = newButton(rowBtn, L("查看命令…", "View command…"), 112)
+	_ = a.viewCmdBtn.SetMinMaxSize(walk.Size{Height: 34}, walk.Size{})
+	a.queueAddBtn = newButton(rowBtn, L("加入队列", "Add to queue"), 96)
+	_ = a.queueAddBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
+	_ = a.queueAddBtn.SetToolTipText(L("把当前功能页的任务加入队列（输出自动编号预留）。队列执行：serve 能跑的任务复用会话，跑不了的自动走 oneshot。",
+		"Add the current page's task to the queue (output number reserved). Queue execution: serve-capable tasks reuse the session; the rest fall back to one-shot."))
+	a.updateTaskBtn = newButton(rowBtn, L("更新任务", "Update task"), 96)
+	_ = a.updateTaskBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
+	_ = a.updateTaskBtn.SetToolTipText(L("把当前页面的参数写回选中的待处理任务；输出编号保持不变。",
+		"Write the current page settings back to the selected pending task; keep its output number."))
+	a.cancelUpdateTaskBtn = newButton(rowBtn, L("取消更新", "Cancel update"), 96)
+	_ = a.cancelUpdateTaskBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
 	_, _ = walk.NewHSpacer(rowBtn)
 	a.runBtn.Clicked().Attach(func() { a.startRender() })
 	a.stopBtn.Clicked().Attach(func() { a.stopRun() })
-	cmdBtn.Clicked().Attach(func() { a.previewCommand() })
+	a.viewCmdBtn.Clicked().Attach(func() { a.previewCommand() })
+	a.queueAddBtn.Clicked().Attach(func() { a.addCurrentToQueue() })
+	a.updateTaskBtn.Clicked().Attach(func() { a.updateCurrentQueueTask() })
+	a.cancelUpdateTaskBtn.Clicked().Attach(func() { a.cancelEditTask() })
+
+	queueRow, _ := newRow(runBox)
+	a.queueStartBtn = newButton(queueRow, L("\u5f00\u59cb\u961f\u5217", "Start queue"), 96)
+	a.queuePauseBtn = newButton(queueRow, L("\u6682\u505c\u961f\u5217", "Pause queue"), 88)
+	a.queueRefreshBtn = newButton(queueRow, L("\u5237\u65b0", "Refresh"), 72)
+	newFixedDarkText(queueRow, L("\u56de\u6536", "Recycle"), 40)
+	a.queueRecycleBox, _ = walk.NewComboBox(queueRow)
+	labels := make([]string, len(recycleOptions))
+	for i, n := range recycleOptions {
+		labels[i] = recycleLabel(n)
+	}
+	_ = a.queueRecycleBox.SetModel(labels)
+	_ = a.queueRecycleBox.SetMinMaxSize(walk.Size{Width: 120}, walk.Size{Width: 120})
+	a.queueRecycleBox.CurrentIndexChanged().Attach(func() { a.onQueueRecycleChanged() })
+	_, _ = walk.NewHSpacer(queueRow)
+	a.queueStartBtn.Clicked().Attach(func() {
+		if a.queuePage != nil {
+			a.queuePage.onStartQueue()
+		}
+	})
+	a.queuePauseBtn.Clicked().Attach(func() {
+		if a.queuePage != nil {
+			a.queuePage.onPauseQueue()
+		}
+	})
+	a.queueRefreshBtn.Clicked().Attach(func() {
+		if a.queuePage != nil {
+			a.queuePage.refresh()
+		}
+	})
+	a.queueOnlyRows = append(a.queueOnlyRows, queueRow)
+
+	taskSummaryRow, _ := newRow(runBox)
+	a.queueOnlyRows = append(a.queueOnlyRows, taskSummaryRow)
+	newFixedDarkText(taskSummaryRow, L("\u5f53\u524d\u4efb\u52a1", "Current task"), 74)
+	_, _ = walk.NewHSpacer(taskSummaryRow)
+	a.taskSummary, _ = walk.NewTextEdit(runBox)
+	applyDarkInput(mw, a.taskSummary)
+	_ = a.taskSummary.SetReadOnly(true)
+	_ = a.taskSummary.SetMinMaxSize(walk.Size{Height: 72}, walk.Size{})
+	_ = a.taskSummary.SetText(L("\u672a\u9009\u62e9\u961f\u5217\u4efb\u52a1\u3002", "No queue task selected."))
+	a.queueOnlyRows = append(a.queueOnlyRows, a.taskSummary)
 
 	progRow, _ := newRow(runBox)
 	a.prog, _ = walk.NewProgressBar(progRow)
@@ -548,19 +666,17 @@ func (a *App) buildUI() error {
 
 	// --- wire events ------------------------------------------------------
 
-	a.durCombo.TextChanged().Attach(func() {
+	a.durEdit.TextChanged().Attach(func() {
 		if a.syncingUI {
 			return
 		}
 		a.syncFramesFromDuration()
 	})
-	a.framesCombo.TextChanged().Attach(func() {
+	a.framesEdit.TextChanged().Attach(func() {
 		if a.syncingUI {
 			return
 		}
-		if a.durChk.Checked() {
-			a.syncDurationFromFrames()
-		}
+		a.syncDurationFromFrames()
 	})
 	a.durChk.CheckedChanged().Attach(func() {
 		if a.syncingUI {
@@ -584,6 +700,7 @@ func (a *App) buildUI() error {
 		}
 		a.closing = true
 		a.stopAudio()
+		a.shutdownQueue()
 		a.collectUI()
 		_ = saveConfig(a.cfgPath, a.cfg)
 	})
@@ -614,11 +731,20 @@ func (a *App) buildUI() error {
 		}
 	}
 	a.audioChk.SetChecked(a.cfg.UI.Audio)
+	if a.audioModeCombo != nil {
+		_ = a.audioModeCombo.SetCurrentIndex(audioModeComboIndex(a.cfg.UI.AudioMode))
+	}
+	// Checkbox enables/disables the mode combo.
+	a.audioChk.CheckedChanged().Attach(func() {
+		if a.audioModeCombo != nil {
+			a.audioModeCombo.SetEnabled(a.audioChk.Checked())
+		}
+	})
 
 	a.syncingUI = true
-	_ = a.durCombo.SetText(localizeSecondsText(a.cfg.UI.Seconds))
+	_ = a.durEdit.SetText(localizeSecondsText(a.cfg.UI.Seconds))
 	a.durChk.SetChecked(a.cfg.UI.ByFrames)
-	_ = a.framesCombo.SetText(a.cfg.UI.Frames)
+	_ = a.framesEdit.SetText(a.cfg.UI.Frames)
 	a.syncingUI = false
 	a.applyModeControls()
 	a.rebuildLoraCombo()
@@ -674,9 +800,12 @@ func framePresets() []string {
 
 // applyLengthMode enables the active length input and derives the other one.
 func (a *App) applyLengthMode() {
+	isVideo := a.mode() != modeImg && a.mode() != modeQueue
 	byFrames := a.durChk.Checked()
-	a.durCombo.SetEnabled(!byFrames && a.mode() != modeImg)
-	a.framesCombo.SetEnabled(byFrames && a.mode() != modeImg)
+	// Both fields stay editable for video modes; the checkbox picks which one is
+	// the "source of truth" when syncing (duration -> keyframes by default).
+	a.durEdit.SetEnabled(isVideo)
+	a.framesEdit.SetEnabled(isVideo)
 	if byFrames {
 		a.syncDurationFromFrames()
 	} else {
@@ -685,27 +814,27 @@ func (a *App) applyLengthMode() {
 }
 
 func (a *App) syncFramesFromDuration() {
-	sec, err := parseSecondsText(a.durCombo.Text())
+	sec, err := parseSecondsText(a.durEdit.Text())
 	if err != nil {
 		_ = a.lengthNote.SetText(L("时长无效", "Invalid length"))
 		return
 	}
 	n, real := framesForSeconds(sec)
 	a.syncingUI = true
-	_ = a.framesCombo.SetText(strconv.Itoa(n))
+	_ = a.framesEdit.SetText(strconv.Itoa(n))
 	a.syncingUI = false
 	_ = a.lengthNote.SetText(L(fmt.Sprintf("实际 %.1f 秒", real), fmt.Sprintf("actual %.1fs", real)))
 }
 
 func (a *App) syncDurationFromFrames() {
-	n, err := strconv.Atoi(strings.TrimSpace(a.framesCombo.Text()))
+	n, err := strconv.Atoi(strings.TrimSpace(a.framesEdit.Text()))
 	if err != nil || n < 5 {
 		_ = a.lengthNote.SetText(L("帧数无效", "Invalid frames"))
 		return
 	}
 	sec := secondsForFrames(n)
 	a.syncingUI = true
-	_ = a.durCombo.SetText(formatSeconds(sec))
+	_ = a.durEdit.SetText(formatSeconds(sec))
 	a.syncingUI = false
 	_ = a.lengthNote.SetText(L(fmt.Sprintf("%.1f 秒", sec), fmt.Sprintf("%.1fs", sec)))
 }
@@ -724,11 +853,12 @@ func (a *App) collectUI() {
 	u.Size = resolveSizeValue(a.sizeCombo.Text())
 	u.Orientation = orientationValueAt(a.orientCombo.CurrentIndex())
 	u.Vram = vramValueAt(a.vramCombo.CurrentIndex())
-	u.Frames = a.framesCombo.Text()
-	u.Seconds = a.durCombo.Text()
+	u.Frames = a.framesEdit.Text()
+	u.Seconds = a.durEdit.Text()
 	u.ByFrames = a.durChk.Checked()
 	u.Seed = int(a.seedEdit.Value())
 	u.Audio = a.audioChk.Checked()
+	u.AudioMode = audioModeAtIndex(a.audioModeCombo.CurrentIndex())
 	u.Mode = a.mode()
 	a.cfg.UI = mergeUI(u)
 	a.cfg.UI.Upscale = a.upscale.State()
@@ -745,6 +875,8 @@ func (a *App) refreshHeader() {
 // refreshRunHint updates the status bar and preview text for the active tab.
 func (a *App) refreshRunHint() {
 	switch a.mode() {
+	case modeQueue:
+		a.setStatus(L("任务队列 · 填好参数后点“加入队列”，再点“开始队列”", "Task queue · fill in settings, click Add to queue, then Start queue"))
 	case modeFL:
 		a.setStatus(L("首尾帧 · FL2V / T2V — 首尾帧都可留空，留空即文生视频",
 			"First/last frame · FL2V / T2V — both frames optional; leave both empty for text-to-video"))
@@ -762,6 +894,33 @@ func (a *App) refreshRunHint() {
 
 func seedModeLabels() []string {
 	return []string{L("随机", "Random"), L("固定", "Fixed")}
+}
+
+var audioModeValues = []string{"none", "generate", "voiceRef", "track"}
+
+func audioModeLabels() []string {
+	return []string{
+		L("无音频", "None"),
+		L("合成语音", "Generate"),
+		L("音色参考", "Voice ref"),
+		L("音轨配音", "Track dub"),
+	}
+}
+
+func audioModeAtIndex(idx int) string {
+	if idx >= 0 && idx < len(audioModeValues) {
+		return audioModeValues[idx]
+	}
+	return "generate"
+}
+
+func audioModeComboIndex(mode string) int {
+	for i, v := range audioModeValues {
+		if v == mode {
+			return i
+		}
+	}
+	return 1 // default generate
 }
 
 func (a *App) seedIsRandom() bool {
@@ -820,8 +979,6 @@ func (a *App) applySeedMode(fromUser bool) {
 	_ = fromUser
 }
 
-var workflowModes = []string{modeImg, modeRef, modeFL, modeUpscale}
-
 func (a *App) mode() string {
 	for _, mode := range workflowModes {
 		if a.activeMode == mode {
@@ -853,6 +1010,7 @@ func (a *App) switchMode(mode string) {
 		L("参考视频", "Reference video"),
 		L("首尾帧视频", "First/last frame"),
 		L("视频超分", "Video upscaling"),
+		L("任务队列", "Task queue"),
 	}
 	for i, btn := range a.workflowButtons {
 		if i < len(labels) {
@@ -869,9 +1027,10 @@ func (a *App) switchMode(mode string) {
 		}
 	}
 	if a.runBtn != nil {
-		if mode == modeUpscale {
+		switch mode {
+		case modeUpscale:
 			_ = a.runBtn.SetText(L("开始超分", "Start upscaling"))
-		} else {
+		default:
 			_ = a.runBtn.SetText(L("开始生成", "Start generation"))
 		}
 	}
@@ -883,6 +1042,9 @@ func (a *App) switchMode(mode string) {
 		a.refreshOutputPreview()
 		a.refreshRunHint()
 	}
+	if mode == modeQueue && a.queuePage != nil {
+		a.queuePage.refresh()
+	}
 }
 
 // applyModeControls disables the video-only controls on the image tab: a still
@@ -890,13 +1052,63 @@ func (a *App) switchMode(mode string) {
 func (a *App) applyModeControls() {
 	isImage := a.mode() == modeImg
 	isUpscale := a.mode() == modeUpscale
+	isQueue := a.mode() == modeQueue
 	for _, w := range a.h3Only {
-		w.SetVisible(!isUpscale)
+		w.SetVisible(!isUpscale && !isQueue)
 	}
-	a.durCombo.SetEnabled(!isImage)
-	a.framesCombo.SetEnabled(!isImage)
-	a.durChk.SetEnabled(!isImage)
-	a.audioChk.SetEnabled(!isImage)
+	for _, w := range a.imageHiddenRows {
+		w.SetVisible(!isImage && !isUpscale && !isQueue)
+	}
+	for _, w := range a.oneshotRows {
+		w.SetVisible(!isQueue)
+	}
+	for _, w := range a.upscaleHiddenRows {
+		w.SetVisible(!isUpscale && !isQueue)
+	}
+	for _, w := range a.queueHiddenRows {
+		w.SetVisible(!isQueue)
+	}
+	for _, w := range a.queueOnlyRows {
+		w.SetVisible(isQueue)
+	}
+	a.durEdit.SetEnabled(!isImage && !isQueue)
+	a.framesEdit.SetEnabled(!isImage && !isQueue)
+	a.durChk.SetEnabled(!isImage && !isQueue)
+	a.audioChk.SetEnabled(!isImage && !isQueue)
+	if a.audioModeCombo != nil {
+		a.audioModeCombo.SetEnabled(!isImage && !isQueue && a.audioChk.Checked())
+	}
+	if a.runBtn != nil {
+		a.runBtn.SetVisible(!isQueue)
+		a.runBtn.SetEnabled(!isQueue)
+	}
+	if a.stopBtn != nil {
+		a.stopBtn.SetVisible(!isQueue)
+		a.stopBtn.SetEnabled(!isQueue)
+	}
+	if a.viewCmdBtn != nil {
+		a.viewCmdBtn.SetVisible(!isQueue)
+	}
+	if a.queueAddBtn != nil {
+		// Hidden on the queue tab (where it was disabled and useless), while
+		// workflow pages still use it to add the current task to the queue.
+		a.queueAddBtn.SetVisible(!isQueue)
+		a.queueAddBtn.SetEnabled(!isQueue)
+	}
+	editing := !isQueue && a.editingTaskID != ""
+	if a.updateTaskBtn != nil {
+		a.updateTaskBtn.SetVisible(editing)
+		a.updateTaskBtn.SetEnabled(editing)
+	}
+	if a.cancelUpdateTaskBtn != nil {
+		a.cancelUpdateTaskBtn.SetVisible(editing)
+		a.cancelUpdateTaskBtn.SetEnabled(editing)
+	}
+	if isQueue {
+		a.prog.SetValue(0)
+		a.setStatus(L("队列模式：请在右侧使用开始/暂停/刷新", "Queue mode: use Start/Pause/Refresh on the right"))
+		return
+	}
 	if isUpscale {
 		a.refreshUpscaleSize()
 		return
@@ -1109,6 +1321,7 @@ func (a *App) endProgress(ok bool, status string) {
 	}
 	a.progStage = ""
 	a.progStart = time.Time{}
+	_ = a.prog.SetMarqueeMode(false)
 	if ok {
 		a.progValue = 100
 		a.prog.SetValue(100)
@@ -1119,6 +1332,14 @@ func (a *App) endProgress(ok bool, status string) {
 	if a.stageLabel != nil {
 		_ = a.stageLabel.SetText(status)
 	}
+}
+
+func (a *App) setQueueProgress(statusText string) {
+	if a.prog == nil || a.stageLabel == nil {
+		return
+	}
+	_ = a.prog.SetMarqueeMode(true)
+	_ = a.stageLabel.SetText(statusText)
 }
 
 func (a *App) appendLogUI(s string) {
@@ -1266,4 +1487,60 @@ func (a *App) handleDrop(files []string) {
 	case ignored > 0:
 		a.setStatus(L("拖入的文件类型不支持（支持图片 / 视频 / 音频）", "Unsupported file type (images / videos / audio only)"))
 	}
+}
+
+func (a *App) onQueueRecycleChanged() {
+	if a.queueSvc == nil || a.queueRecycleBox == nil {
+		return
+	}
+	i := a.queueRecycleBox.CurrentIndex()
+	if i < 0 || i >= len(recycleOptions) {
+		return
+	}
+	n := recycleOptions[i]
+	if err := a.queueSvc.UpdateSettings(core.QueueSettings{
+		RecycleAfterN:       n,
+		AutoResumeOnStartup: a.queueSvc.State().Settings.AutoResumeOnStartup,
+	}); err != nil {
+		walkMsgErr(a, L("保存设置失败", "Save setting failed"), err.Error())
+		return
+	}
+	a.syncQueueRecycleBox()
+}
+
+func (a *App) syncQueueRecycleBox() {
+	if a.queueRecycleBox == nil || a.queueSvc == nil {
+		return
+	}
+	n := a.queueSvc.State().Settings.RecycleAfterN
+	for i, v := range recycleOptions {
+		if v == n {
+			_ = a.queueRecycleBox.SetCurrentIndex(i)
+			return
+		}
+	}
+	_ = a.queueRecycleBox.SetCurrentIndex(3)
+}
+
+func (a *App) updateQueueTaskSummary(t *core.TaskRecord) {
+	if a.taskSummary == nil {
+		return
+	}
+	if t == nil {
+		_ = a.taskSummary.SetText(L("\u672a\u9009\u62e9\u961f\u5217\u4efb\u52a1\u3002", "No queue task selected."))
+		return
+	}
+	title := t.Title
+	if strings.TrimSpace(title) == "" {
+		title = truncateRunes(t.Prompt, 60)
+	}
+	out := t.Output.Path
+	msg := fmt.Sprintf("ID: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s",
+		t.ID,
+		L("\u72b6\u6001", "Status"), t.Status,
+		L("\u6a21\u5f0f", "Mode"), t.Mode,
+		L("\u6807\u9898", "Title"), title,
+		L("\u8f93\u51fa", "Output"), out,
+	)
+	_ = a.taskSummary.SetText(msg)
 }

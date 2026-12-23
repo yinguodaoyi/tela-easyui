@@ -63,6 +63,17 @@ func vramValueAt(i int) string {
 	return vramBudgets[i].Value
 }
 
+// vramIndex maps a persisted value back to its combo index.
+func vramIndex(value string) int {
+	v := strings.ToLower(strings.TrimSpace(value))
+	for i, b := range vramBudgets {
+		if v == b.Value || v == strings.ToLower(L(b.ZH, b.EN)) {
+			return i
+		}
+	}
+	return 0
+}
+
 // vramArgs returns the flag for the chosen cap; "auto" passes nothing so tela
 // keeps its own default.
 func vramArgs(value string) []string {

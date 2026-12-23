@@ -114,6 +114,7 @@ type UIState struct {
 	ByFrames         bool         `json:"byFrames"`
 	Seed             int          `json:"seed"`
 	Audio            bool         `json:"audio"`
+	AudioMode        string       `json:"audioMode,omitempty"` // none|generate|voiceRef|track
 	Mode             string       `json:"mode"`
 	RefLora          string       `json:"refLora"`
 	FLLora           string       `json:"flLora"`
@@ -133,19 +134,7 @@ type Config struct {
 
 func DefaultConfig() Config { return Config{Settings: DefaultSettings(), UI: DefaultUI()} }
 
-func ConfigFilePath() string {
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		low := strings.ToLower(dir)
-		if !strings.Contains(low, `\go-build`) && !strings.Contains(low, `\temp\`) {
-			return filepath.Join(dir, "telah3-config.json")
-		}
-	}
-	if wd, err := os.Getwd(); err == nil {
-		return filepath.Join(wd, "telah3-config.json")
-	}
-	return "telah3-config.json"
-}
+func ConfigFilePath() string { return filepath.Join(ConfigDir(), "telah3-config.json") }
 
 func LoadConfig(path string) Config {
 	cfg := DefaultConfig()
@@ -349,6 +338,15 @@ func MergeUI(u UIState) UIState {
 	default:
 		u.Upscale.Mode = d.Upscale.Mode
 	}
+	// Migrate old Audio bool → AudioMode string.
+	if strings.TrimSpace(u.AudioMode) == "" {
+		if u.Audio {
+			u.AudioMode = "generate"
+		} else {
+			u.AudioMode = "none"
+		}
+	}
+	u.AudioMode = NormalizeAudioMode(u.AudioMode)
 	return u
 }
 
@@ -402,4 +400,26 @@ func SecondsForFrames(n int) float64 {
 }
 func FormatSeconds(sec float64) string {
 	return strings.TrimSuffix(strings.TrimSuffix(strconv.FormatFloat(sec, 'f', 1, 64), ".0"), ".") + "s"
+}
+
+// Audio modes (Phase 5.5 audio overhaul).
+const (
+	AudioModeNone     = "none"     // --audio none
+	AudioModeGenerate = "generate" // --audio generate (T2V speech)
+	AudioModeVoiceRef = "voiceRef" // --ref voice.wav + --audio generate (timbre ref)
+	AudioModeTrack    = "track"    // --audio <path> (dubbing track)
+)
+
+func NormalizeAudioMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "none", "generate", "voiceref", "track":
+		// Map to canonical form.
+		v := strings.ToLower(strings.TrimSpace(s))
+		switch v {
+		case "voiceref":
+			return AudioModeVoiceRef
+		}
+		return v
+	}
+	return AudioModeGenerate // default
 }

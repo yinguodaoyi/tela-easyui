@@ -219,6 +219,17 @@ func orientationValueAt(i int) string {
 	return os[i].Value
 }
 
+// orientationIndex maps a persisted value back to its combo index.
+func orientationIndex(value string) int {
+	v := normalizeOrientation(value)
+	for i, o := range orientations() {
+		if o.Value == v {
+			return i
+		}
+	}
+	return 0
+}
+
 // aspectOf returns the width/height ratio of an orientation value.
 func aspectOf(orient string) (float64, float64, bool) {
 	switch strings.ToLower(strings.TrimSpace(orient)) {

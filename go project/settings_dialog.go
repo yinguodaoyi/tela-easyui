@@ -10,7 +10,24 @@ import (
 	"sync/atomic"
 
 	"github.com/lxn/walk"
+
+	"telah3/internal/core"
 )
+
+// hasActiveWork reports whether a render or queue task is currently in flight,
+// so a language switch (which restarts the process) can warn before stopping it.
+func (a *App) hasActiveWork() bool {
+	if a.running || a.stopping {
+		return true
+	}
+	if a.queueSvc != nil {
+		st := a.queueSvc.Status()
+		if st.State == core.QueueStateRunning || st.State == core.QueueStateStopping || st.ActiveTaskID != "" {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *App) showSettingsDialog(autoDoctor bool) {
 	dlg, err := walk.NewDialog(a.mw)
@@ -124,6 +141,16 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 	restart := false
 	saveBtn.Clicked().Attach(func() {
 		s := buildCurrent()
+		if normalizeLang(s.Language) != normalizeLang(a.cfg.Settings.Language) && a.hasActiveWork() {
+			answer := walk.MsgBox(dlg,
+				L("切换语言会中断任务", "Language switch stops tasks"),
+				L("切换界面语言需要重启程序，当前正在执行的渲染/队列任务都会停止。确定继续吗？",
+					"Switching the interface language restarts the app and stops any running render or queue tasks. Continue?"),
+				walk.MsgBoxYesNo|walk.MsgBoxIconWarning)
+			if answer != walk.DlgCmdYes {
+				return
+			}
+		}
 		if s.WorkDir == "" || s.OutputDir == "" {
 			walk.MsgBox(dlg, L("无法保存", "Cannot save"), L("工作目录和视频输出目录不能为空。",
 				"Work dir and video output folder cannot be empty."), walk.MsgBoxOK|walk.MsgBoxIconWarning)

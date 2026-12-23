@@ -161,7 +161,7 @@ func findUpscalerModel(s Settings, subdir, name string) string {
 }
 
 func buildUpscalePlan(s Settings, in planInput) (*plan, error) {
-	p, err := core.BuildUpscalePlan(s, core.UpscaleRequest{InputPath: in.videoPath, Mode: in.upscaleMode, Prefix: in.prefix}, findFFmpeg())
+	p, err := core.BuildUpscalePlan(s, core.UpscaleRequest{InputPath: in.videoPath, Mode: in.upscaleMode, Prefix: in.prefix, OutPath: in.outPath}, findFFmpeg())
 	if err != nil {
 		if strings.Contains(err.Error(), "model files are missing") {
 			return nil, fmt.Errorf(L("超分模型缺失。请点“下载缺失模型”下载全部超分资源。", "Upscaler models are missing. Click Download models to fetch all upscaler assets."))

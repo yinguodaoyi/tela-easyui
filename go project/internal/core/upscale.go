@@ -32,6 +32,7 @@ type UpscaleRequest struct {
 	InputPath string
 	Mode      string
 	Prefix    string
+	OutPath   string // fixed output path (queue tasks); empty = auto-number
 }
 
 func FindUpscalerModel(s Settings, subdir, name string) string {
@@ -85,41 +86,18 @@ func BuildUpscalePlan(s Settings, r UpscaleRequest, ffmpegPath string) (*RenderP
 	if modelPath == "" || vaePath == "" {
 		return nil, fmt.Errorf("upscaler model files are missing")
 	}
-	outPath, err := NextOutputPath(s.OutputDir, r.Prefix, ".mp4")
-	if err != nil {
-		return nil, err
+	outPath := r.OutPath
+	if strings.TrimSpace(outPath) == "" {
+		var err error
+		outPath, err = NextOutputPath(s.OutputDir, r.Prefix, ".mp4")
+		if err != nil {
+			return nil, err
+		}
 	}
 	tempPath := strings.TrimSuffix(outPath, filepath.Ext(outPath)) + fmt.Sprintf("-tela-%d.mp4", time.Now().UnixNano())
 	modelSpec := modelPath + ":x" + scale + ":vae=" + vaePath + quant
 	args := []string{"render", "--input", r.InputPath, "--upscaler", modelSpec, "-o", tempPath}
 	return &RenderPlan{Exe: exe, Args: args, Display: joinCommand(exe, args), OutPath: outPath, TempOutPath: tempPath, Mode: "upscale"}, nil
-}
-
-func NextOutputPath(dir, prefix, ext string) (string, error) {
-	if strings.TrimSpace(ext) == "" {
-		ext = ".mp4"
-	}
-	prefix = SanitizePrefix(prefix)
-	matcher := regexp.MustCompile(`(?i)^` + regexp.QuoteMeta(prefix) + `_(\d+)` + regexp.QuoteMeta(ext) + `$`)
-	entries, err := os.ReadDir(dir)
-	if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	max := 0
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		var n int
-		match := matcher.FindStringSubmatch(e.Name())
-		if len(match) != 2 {
-			continue
-		}
-		if _, err := fmt.Sscanf(match[1], "%d", &n); err == nil && n > max {
-			max = n
-		}
-	}
-	return filepath.Join(dir, fmt.Sprintf("%s_%04d%s", prefix, max+1, ext)), nil
 }
 
 var invalidPrefix = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
