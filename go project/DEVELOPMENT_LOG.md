@@ -857,4 +857,9 @@ ea41854 Phase 5.5: queue smart routing (serve/oneshot hybrid)
 ### 21.4 验证与推送前整理
 - `gofmt`、`go vet ./...`、`go test ./... -count=1`、`go test -race ./... -count=1` 全通过；新构建已复制到 `D:\tela\Tela-EasyUI.exe` 与 `D:\tela\tela-h3-gui.exe`（10,874,880 B，2026-12-23 17:35:09）。
 - 新增根目录 `CHANGELOG.md` 汇总 v0.1.4 以来全部更新；`.gitignore` 忽略 `go project/telah3-queue.json`（运行时队列状态）与 `go project/HANDOFF_2026-12-22.md`（过时临时交接稿），两者保留在本地不删除。
-- 22 个未推送提交整合为 3 个按功能划分的提交：帮助功能、核心功能与修复、文档与忽略规则；GUI 版本字符串 `0.1.4` 保持不变，`D:\tela` 中的 tela 引擎已升级到 0.5.26（命令/serve 参数不受影响）。
+- 22 个未推送提交整合为 3 个按功能划分的提交：帮助功能、核心功能与修复、文档与忽略规则。
+
+### 21.5 2026-12-23 绿色发布版 v0.1.5
+- 版本定为 `0.1.5`：`go project/envcheck.go` 的 `appVersion`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md` 与 `go project/release.ps1` 默认版本同步更新。
+- `release.ps1` 新增 `-RuntimeRoot` 参数，运行时资源（含 `bin/tela.exe`、`bin/tela.dll`、CUDA/FFmpeg 运行库、`presets`、`assets`、`include`、`lib`、帮助 HTML）优先取自 `D:\tela`，避免误打包工作副本中的旧 `0.5.22` 引擎；同时把 `CHANGELOG.md` 与独立帮助 HTML 一并放入发布包 `docs\help\`。
+- 打包命令：`powershell -ExecutionPolicy Bypass -File "go project\release.ps1" -RuntimeRoot "D:\tela" -Version 0.1.5 -Zip`；产物 `D:\tela\release\Tela-EasyUI-0.1.5-win64.zip`，内置 `sfumato tela 0.5.26 (abi v5)`，不含模型权重、用户配置与渲染输出，解压即用。

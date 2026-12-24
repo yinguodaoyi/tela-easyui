@@ -1,7 +1,9 @@
 # Tela-EasyUI 更新日志 / Changelog
 
-> 本文件记录 `v0.1.4`（`origin/main`）之后的全部本地更新，涵盖 2026-12-21 ～ 2026-12-23 的队列系统、serve 智能路由、11 步提示词向导、问题汇总修复与内置帮助功能。
-> GUI 版本号字符串仍保持 `0.1.4`（`go project/envcheck.go`），本次未改动；`D:\tela` 手工测试目录中的 tela 引擎已升级到 `0.5.26`，命令/serve 参数保持兼容。
+## v0.1.5（绿色发布版 / portable release）
+
+> 本文件记录 `v0.1.4`（`origin/main`）之后的全部更新，涵盖 2026-12-21 ～ 2026-12-23 的队列系统、serve 智能路由、11 步提示词向导、问题汇总修复与内置帮助功能。
+> GUI 版本为 `0.1.5`（`go project/envcheck.go`）；绿色包内置引擎已升级至 `sfumato tela 0.5.26 (abi v5)`，命令/serve 参数保持兼容。
 
 ---
 
@@ -56,6 +58,7 @@
 - 静态与单元测试：`gofmt`、`go vet ./...`、`go test ./... -count=1`、`go test -race ./... -count=1` 全部通过。
 - 低负载串行 GPU smoke（默认 opt-in，需显式环境变量）：队列图片、生成音频、首帧、音色参考、工作目录 LoRA 等均通过；其余真实 GPU smoke 默认跳过。
 - 已构建并复制手工测试 exe：`D:\tela\Tela-EasyUI.exe`、`D:\tela\tela-h3-gui.exe`。
+- 绿色发布版：`D:\tela\release\Tela-EasyUI-0.1.5-win64.zip`（内置 `sfumato tela 0.5.26 (abi v5)`，不含模型权重、用户配置与渲染输出，解压即用）。
 
 ---
 

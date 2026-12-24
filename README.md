@@ -4,7 +4,7 @@
 
 **A portable, zero-UI-overhead native Windows desktop GUI for [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) and MiniMax-H3.**
 
-[![Release v0.1.4](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
+[![Release v0.1.5](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Windows x64](docs/assets/badges/platform.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Built with Go/Win32](docs/assets/badges/built-with-go.svg)](https://golang.org/)
 [![Apache-2.0](docs/assets/badges/license.svg)](LICENSE)
@@ -113,7 +113,7 @@ Upstream sources, pinned revisions and SHA-256 checksums: `DEVELOPMENT_LOG.md`.
 - Architecture and build notes: `go project/ARCHITECTURE.md`
 - Change history / model pins: `go project/DEVELOPMENT_LOG.md`
 - Release packaging: `go project/release.ps1`
-- GUI version: `0.1.4`; bundled engine: `sfumato tela 0.5.22 (abi v5)`
+- GUI version: `0.1.5`; bundled engine: `sfumato tela 0.5.26 (abi v5)`
 
 ## 🙏 Acknowledgments
 

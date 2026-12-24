@@ -8,7 +8,7 @@ import (
 
 // appVersion identifies this GUI build. It is printed by --version and used in
 // the release package name; keep it in sync with the development log.
-const appVersion = "0.1.4"
+const appVersion = "0.1.5"
 
 // vcRedistDLLs are the Microsoft C++ runtime files tela.exe and tela.dll import.
 // A green package ships copies in bin\ so the engine also starts on machines
