@@ -177,19 +177,6 @@ func applyWin11WindowStyle(mw *walk.MainWindow) {
 	_, _, _ = setAttr.Call(uintptr(hwnd), uintptr(33), uintptr(unsafe.Pointer(&round)), unsafe.Sizeof(round))
 }
 
-func preferredUIFontFamily() string {
-	// Prefer Win11 Segoe UI Variable, then Segoe UI; fall back to YaHei for older
-	// systems / missing fonts. Font creation errors are handled defensively.
-	for _, name := range []string{"Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI"} {
-		f, err := walk.NewFont(name, 9, 0)
-		if err == nil && f != nil {
-			f.Dispose()
-			return name
-		}
-	}
-	return "Microsoft YaHei UI"
-}
-
 const (
 	modeRef     = "ref2v"
 	modeFL      = "fl2va"
@@ -205,6 +192,8 @@ var initialWindowSize = walk.Size{Width: 1830, Height: 1360}
 func main() {
 	// Without this Windows bitmap-stretches the whole UI on scaled displays.
 	procSetProcessDPIAware.Call()
+	initFontScale()
+	debugLog("font calibration: %s", fontCalibrationInfo())
 
 	if len(os.Args) > 1 && os.Args[1] == "--selftest-render" {
 		os.Exit(runSelfTest(os.Args[2:]))
@@ -267,22 +256,19 @@ func (a *App) buildUI() error {
 	_ = mw.SetTitle("Tela Easy UI")
 	_ = mw.SetMinMaxSize(walk.Size{Width: 1120, Height: 760}, walk.Size{})
 
-	uiFont := preferredUIFontFamily()
-	if f, err := walk.NewFont(uiFont, 9, 0); err == nil {
+	// Fonts are process-owned (Walk caches Font globally); they are never
+	// disposed per-form. Calibrated sizes follow the Windows text-scaling curve.
+	if f := uiFont(9, 0); f != nil {
 		mw.SetFont(f)
-		mw.AddDisposable(f)
 	}
-	if f, err := walk.NewFont(uiFont, 8, 0); err == nil {
+	if f := uiFont(8, 0); f != nil {
 		a.fontSmall = f
-		mw.AddDisposable(f)
 	}
-	if f, err := walk.NewFont(uiFont, 9, 0); err == nil {
+	if f := uiFont(9, 0); f != nil {
 		a.navFont = f
-		mw.AddDisposable(f)
 	}
-	if f, err := walk.NewFont(uiFont, 9, walk.FontBold); err == nil {
+	if f := uiFont(9, walk.FontBold); f != nil {
 		a.navActiveFont = f
-		mw.AddDisposable(f)
 	}
 	if brush, err := walk.NewSolidColorBrush(walk.RGB(43, 45, 49)); err == nil {
 		mw.SetBackground(brush)
@@ -307,16 +293,15 @@ func (a *App) buildUI() error {
 	titleRow, _ := newRow(head)
 	title := newDarkText(titleRow, "Tela Easy UI")
 	title.SetTextColor(walk.RGB(232, 237, 245))
-	if tf, err := walk.NewFont(uiFont, 13, walk.FontBold); err == nil {
+	if tf := uiFont(13, walk.FontBold); tf != nil {
 		title.SetFont(tf)
-		mw.AddDisposable(tf)
 	}
 	_, _ = walk.NewHSpacer(titleRow)
-	settingsBtn := newButton(titleRow, L("设置…", "Settings…"), 84)
-	doctorBtn := newButton(titleRow, L("环境检查", "Check environment"), 104)
-	downloadBtn := newButton(titleRow, L("下载缺失模型", "Download models"), 128)
-	helpBtn := newButton(titleRow, L("帮助", "Help"), 62)
-	openDirBtn := newButton(titleRow, L("打开输出目录", "Open output folder"), 122)
+	settingsBtn := newButton(titleRow, L("设置…", "Settings…"), 96)
+	doctorBtn := newButton(titleRow, L("环境检查", "Check environment"), 116)
+	downloadBtn := newButton(titleRow, L("下载缺失模型", "Download models"), 144)
+	helpBtn := newButton(titleRow, L("帮助", "Help"), 80)
+	openDirBtn := newButton(titleRow, L("打开输出目录", "Open output folder"), 140)
 	settingsBtn.Clicked().Attach(func() { a.showSettingsDialog(false) })
 	doctorBtn.Clicked().Attach(func() { a.showSettingsDialog(true) })
 	downloadBtn.Clicked().Attach(func() { a.showDownloadDialog(a.mw, a.cfg.Settings, nil) })
@@ -402,17 +387,17 @@ func (a *App) buildUI() error {
 
 	rowOut, _ := newRow(setBox)
 	a.queueHiddenRows = append(a.queueHiddenRows, rowOut)
-	newFixedDarkText(rowOut, L("输出目录", "Output folder"), 74)
+	newFixedDarkText(rowOut, L("输出目录", "Output folder"), 92)
 	a.outDirEdit, _ = walk.NewLineEdit(rowOut)
 	applyDarkInput(mw, a.outDirEdit)
 	_ = a.outDirEdit.SetMinMaxSize(walk.Size{Width: 140}, walk.Size{})
-	outBrowse := newButton(rowOut, L("浏览…", "Browse…"), 58)
+	outBrowse := newButton(rowOut, L("浏览…", "Browse…"), 78)
 	outBrowse.Clicked().Attach(func() { a.browseDirInto(a.outDirEdit) })
 	_, _ = walk.NewHSpacer(rowOut)
 
 	rowName, _ := newRow(setBox)
 	a.oneshotRows = append(a.oneshotRows, rowName)
-	newFixedDarkText(rowName, L("文件名前缀", "File prefix"), 74)
+	newFixedDarkText(rowName, L("文件名前缀", "File prefix"), 92)
 	a.prefixEdit, _ = walk.NewLineEdit(rowName)
 	applyDarkInput(mw, a.prefixEdit)
 	_ = a.prefixEdit.SetMinMaxSize(walk.Size{Width: 120}, walk.Size{Width: 260})
@@ -422,9 +407,9 @@ func (a *App) buildUI() error {
 
 	rowMain, _ := newRow(setBox)
 	a.h3Only = append(a.h3Only, rowMain)
-	newFixedDarkText(rowMain, L("分辨率", "Resolution"), 54)
+	newFixedDarkText(rowMain, L("分辨率", "Resolution"), 72)
 	a.sizeCombo = newEditableCombo(rowMain, sizePresetLabels("auto"), 240)
-	newFixedDarkText(rowMain, L("种子", "Seed"), 34)
+	newFixedDarkText(rowMain, L("种子", "Seed"), 44)
 	a.seedEdit, _ = walk.NewNumberEdit(rowMain)
 	applyDarkInput(mw, a.seedEdit)
 	_ = a.seedEdit.SetRange(-1, 2147483647)
@@ -441,13 +426,13 @@ func (a *App) buildUI() error {
 	// GPU memory tela may use (below that it streams and spills to cache).
 	rowShape, _ := newRow(setBox)
 	a.h3Only = append(a.h3Only, rowShape)
-	newFixedDarkText(rowShape, L("方向", "Orientation"), 54)
+	newFixedDarkText(rowShape, L("方向", "Orientation"), 72)
 	a.orientCombo, _ = walk.NewComboBox(rowShape)
 	_ = a.orientCombo.SetModel(orientationLabels())
 	_ = a.orientCombo.SetMinMaxSize(walk.Size{Width: 170}, walk.Size{Width: 170})
 	_ = a.orientCombo.SetToolTipText(L("横屏 / 竖屏 / 方形：会同步切换分辨率列表的形状（同一档像素量）。",
 		"Landscape / portrait / square: also switches the resolution list to that shape (same pixel-budget tiers)."))
-	newFixedDarkText(rowShape, L("显存限制", "VRAM limit"), 62)
+	newFixedDarkText(rowShape, L("显存限制", "VRAM limit"), 80)
 	a.vramCombo, _ = walk.NewComboBox(rowShape)
 	_ = a.vramCombo.SetModel(vramLabels())
 	_ = a.vramCombo.SetMinMaxSize(walk.Size{Width: 110}, walk.Size{Width: 110})
@@ -493,7 +478,7 @@ func (a *App) buildUI() error {
 	rowLen, _ := newRow(setBox)
 	a.h3Only = append(a.h3Only, rowLen)
 	a.imageHiddenRows = append(a.imageHiddenRows, rowLen)
-	newFixedDarkText(rowLen, L("时长(秒)", "Seconds"), 54)
+	newFixedDarkText(rowLen, L("时长(秒)", "Seconds"), 72)
 	a.durEdit, _ = walk.NewLineEdit(rowLen)
 	applyDarkInput(mw, a.durEdit)
 	_ = a.durEdit.SetMinMaxSize(walk.Size{Width: 72}, walk.Size{Width: 72})
@@ -502,7 +487,7 @@ func (a *App) buildUI() error {
 	a.durChk, _ = walk.NewCheckBox(rowLen)
 	_ = a.durChk.SetMinMaxSize(walk.Size{Width: 20}, walk.Size{Width: 20})
 	newDarkText(rowLen, L("按关键帧", "By keyframes"))
-	newFixedDarkText(rowLen, L("关键帧", "Keyframes"), 48)
+	newFixedDarkText(rowLen, L("关键帧", "Keyframes"), 62)
 	a.framesEdit, _ = walk.NewLineEdit(rowLen)
 	applyDarkInput(mw, a.framesEdit)
 	_ = a.framesEdit.SetMinMaxSize(walk.Size{Width: 76}, walk.Size{Width: 76})
@@ -531,7 +516,7 @@ func (a *App) buildUI() error {
 	a.h3Only = append(a.h3Only, rowLora)
 	a.oneshotRows = append(a.oneshotRows, rowLora)
 	a.upscaleHiddenRows = append(a.upscaleHiddenRows, rowLora)
-	newFixedDarkText(rowLora, L("加速 LoRA", "Acceleration LoRA"), 84)
+	newFixedDarkText(rowLora, L("加速 LoRA", "Acceleration LoRA"), 108)
 	a.loraCombo, _ = walk.NewComboBox(rowLora)
 	_ = a.loraCombo.SetMinMaxSize(walk.Size{Width: 236}, walk.Size{Width: 236})
 	a.loraCombo.CurrentIndexChanged().Attach(func() { a.onLoraChanged() })
@@ -549,26 +534,25 @@ func (a *App) buildUI() error {
 	_, _ = walk.NewHSpacer(loraHintRow)
 
 	rowBtn, _ := newRow(runBox)
-	a.runBtn = newButton(rowBtn, L("开始生成", "Start generation"), 146)
-	_ = a.runBtn.SetMinMaxSize(walk.Size{Width: 146, Height: 40}, walk.Size{Width: 146})
-	if bf, err := walk.NewFont(uiFont, 10, walk.FontBold); err == nil {
+	a.runBtn = newButton(rowBtn, L("开始生成", "Start generation"), 156)
+	_ = a.runBtn.SetMinMaxSize(walk.Size{Width: 156, Height: 40}, walk.Size{Width: 156})
+	if bf := uiFont(10, walk.FontBold); bf != nil {
 		a.runBtn.SetFont(bf)
-		mw.AddDisposable(bf)
 	}
-	a.stopBtn = newButton(rowBtn, L("停止", "Stop"), 74)
-	_ = a.stopBtn.SetMinMaxSize(walk.Size{Width: 74, Height: 34}, walk.Size{Width: 74})
-	a.viewCmdBtn = newButton(rowBtn, L("查看命令…", "View command…"), 112)
+	a.stopBtn = newButton(rowBtn, L("停止", "Stop"), 86)
+	_ = a.stopBtn.SetMinMaxSize(walk.Size{Width: 86, Height: 34}, walk.Size{Width: 86})
+	a.viewCmdBtn = newButton(rowBtn, L("查看命令…", "View command…"), 130)
 	_ = a.viewCmdBtn.SetMinMaxSize(walk.Size{Height: 34}, walk.Size{})
-	a.queueAddBtn = newButton(rowBtn, L("加入队列", "Add to queue"), 96)
-	_ = a.queueAddBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
+	a.queueAddBtn = newButton(rowBtn, L("加入队列", "Add to queue"), 108)
+	_ = a.queueAddBtn.SetMinMaxSize(walk.Size{Width: 108, Height: 34}, walk.Size{Width: 108})
 	_ = a.queueAddBtn.SetToolTipText(L("把当前功能页的任务加入队列（输出自动编号预留）。队列执行：serve 能跑的任务复用会话，跑不了的自动走 oneshot。",
 		"Add the current page's task to the queue (output number reserved). Queue execution: serve-capable tasks reuse the session; the rest fall back to one-shot."))
-	a.updateTaskBtn = newButton(rowBtn, L("更新任务", "Update task"), 96)
-	_ = a.updateTaskBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
+	a.updateTaskBtn = newButton(rowBtn, L("更新任务", "Update task"), 108)
+	_ = a.updateTaskBtn.SetMinMaxSize(walk.Size{Width: 108, Height: 34}, walk.Size{Width: 108})
 	_ = a.updateTaskBtn.SetToolTipText(L("把当前页面的参数写回选中的待处理任务；输出编号保持不变。",
 		"Write the current page settings back to the selected pending task; keep its output number."))
-	a.cancelUpdateTaskBtn = newButton(rowBtn, L("取消更新", "Cancel update"), 96)
-	_ = a.cancelUpdateTaskBtn.SetMinMaxSize(walk.Size{Width: 96, Height: 34}, walk.Size{Width: 96})
+	a.cancelUpdateTaskBtn = newButton(rowBtn, L("取消更新", "Cancel update"), 108)
+	_ = a.cancelUpdateTaskBtn.SetMinMaxSize(walk.Size{Width: 108, Height: 34}, walk.Size{Width: 108})
 	_, _ = walk.NewHSpacer(rowBtn)
 	a.runBtn.Clicked().Attach(func() { a.startRender() })
 	a.stopBtn.Clicked().Attach(func() { a.stopRun() })
@@ -578,10 +562,10 @@ func (a *App) buildUI() error {
 	a.cancelUpdateTaskBtn.Clicked().Attach(func() { a.cancelEditTask() })
 
 	queueRow, _ := newRow(runBox)
-	a.queueStartBtn = newButton(queueRow, L("\u5f00\u59cb\u961f\u5217", "Start queue"), 96)
-	a.queuePauseBtn = newButton(queueRow, L("\u6682\u505c\u961f\u5217", "Pause queue"), 88)
-	a.queueRefreshBtn = newButton(queueRow, L("\u5237\u65b0", "Refresh"), 72)
-	newFixedDarkText(queueRow, L("\u56de\u6536", "Recycle"), 40)
+	a.queueStartBtn = newButton(queueRow, L("\u5f00\u59cb\u961f\u5217", "Start queue"), 104)
+	a.queuePauseBtn = newButton(queueRow, L("\u6682\u505c\u961f\u5217", "Pause queue"), 98)
+	a.queueRefreshBtn = newButton(queueRow, L("\u5237\u65b0", "Refresh"), 82)
+	newFixedDarkText(queueRow, L("\u56de\u6536", "Recycle"), 52)
 	a.queueRecycleBox, _ = walk.NewComboBox(queueRow)
 	labels := make([]string, len(recycleOptions))
 	for i, n := range recycleOptions {
@@ -610,7 +594,7 @@ func (a *App) buildUI() error {
 
 	taskSummaryRow, _ := newRow(runBox)
 	a.queueOnlyRows = append(a.queueOnlyRows, taskSummaryRow)
-	newFixedDarkText(taskSummaryRow, L("\u5f53\u524d\u4efb\u52a1", "Current task"), 74)
+	newFixedDarkText(taskSummaryRow, L("\u5f53\u524d\u4efb\u52a1", "Current task"), 92)
 	_, _ = walk.NewHSpacer(taskSummaryRow)
 	a.taskSummary, _ = walk.NewTextEdit(runBox)
 	applyDarkInput(mw, a.taskSummary)
@@ -650,9 +634,8 @@ func (a *App) buildUI() error {
 
 	a.logEdit = newMultiText(logBox, 120)
 	_ = a.logEdit.SetReadOnly(true)
-	if f := newMonoFont(); f != nil {
+	if f := uiMonoFont(); f != nil {
 		a.logEdit.SetFont(f)
-		mw.AddDisposable(f)
 	}
 	_ = logLayout.SetStretchFactor(a.logEdit, 1)
 

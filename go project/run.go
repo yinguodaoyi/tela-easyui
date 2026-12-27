@@ -128,16 +128,23 @@ func buildPlan(s Settings, in planInput) (*plan, error) {
 	if in.mode == "ref2v" {
 		ckpt = checkpointRef2VA
 	}
-	if findModelFile(s, "diffusion_models", ckpt) == "" {
-		return nil, fmt.Errorf(L("找不到模型 %s\n\n已查找：\n  %s\n  %s", "Model not found: %s\n\nSearched:\n  %s\n  %s"), ckpt,
+	ckptPath := findModelFile(s, "diffusion_models", ckpt)
+	if ckptPath == "" {
+		return nil, fmt.Errorf(L("找不到模型 %s\n\n已查找：\n  %s\n  %s\n  %s", "Model not found: %s\n\nSearched:\n  %s\n  %s\n  %s"), ckpt,
 			filepath.Join(s.WorkDir, "models", "diffusion_models"),
-			filepath.Join(s.ComfyModelsDir, "diffusion_models"))
+			filepath.Join(s.ComfyModelsDir, "diffusion_models"),
+			L("扫描记录的路径（可在设置中执行“递归扫描模型”）", "Scanned model paths (use Recursive Model Scan in Settings)"))
 	}
 	lora := in.lora
-	if lora.File != "" && findModelFile(s, "loras", lora.File) == "" {
-		return nil, fmt.Errorf(L("找不到 LoRA %s\n\n已查找：\n  %s\n  %s", "LoRA not found: %s\n\nSearched:\n  %s\n  %s"), lora.File,
-			filepath.Join(s.WorkDir, "models", "loras"),
-			filepath.Join(s.ComfyModelsDir, "loras"))
+	if lora.File != "" {
+		loraPath := findModelFile(s, "loras", lora.File)
+		if loraPath == "" {
+			return nil, fmt.Errorf(L("找不到 LoRA %s\n\n已查找：\n  %s\n  %s\n  %s", "LoRA not found: %s\n\nSearched:\n  %s\n  %s\n  %s"), lora.File,
+				filepath.Join(s.WorkDir, "models", "loras"),
+				filepath.Join(s.ComfyModelsDir, "loras"),
+				L("扫描记录的路径（可在设置中执行“递归扫描模型”）", "Scanned model paths (use Recursive Model Scan in Settings)"))
+		}
+		lora.File = loraPath
 	}
 
 	promptPath, err := writePromptFile(s, in.mode, prompt)
@@ -147,7 +154,7 @@ func buildPlan(s Settings, in planInput) (*plan, error) {
 
 	args := []string{
 		"render",
-		"--checkpoint", ckpt,
+		"--checkpoint", ckptPath,
 		"--spark", "on",
 	}
 	args = append(args, loraArgs(lora)...)

@@ -41,6 +41,10 @@ func upscaleModelCatalog(_ bool, selected string) []modelAsset {
 func missingAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly bool) []modelAsset {
 	return core.MissingAssets(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, os.Getenv("TELA_H3_DOWNLOAD_TEST") == "1")
 }
+
+func doctorOnlyMissingAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly bool) []modelAsset {
+	return core.DoctorUnrecognizedAssets(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, os.Getenv("TELA_H3_DOWNLOAD_TEST") == "1")
+}
 func assetURL(m modelAsset, china bool) string { return core.AssetURL(m, china) }
 func findAria2(s Settings) string              { return core.FindAria2(s) }
 func findCurl() string                         { return core.FindCurl() }
@@ -132,7 +136,6 @@ func (a *App) showDownloadDialog(owner walk.Form, settings Settings, doc *doctor
 	_ = ui.out.SetReadOnly(true)
 	if f := newMonoFont(); f != nil {
 		ui.out.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 	_ = root.SetStretchFactor(ui.out, 1)
 
@@ -192,6 +195,7 @@ func (a *App) showDownloadDialog(owner walk.Form, settings Settings, doc *doctor
 		china := ui.chinaChk.Checked()
 		includeLoras := !upscaleOnly && ui.loraChk.Checked()
 		items := missingAssets(settings, china, includeLoras, ui.upscaleChk.Checked(), selectedUpscaleMode, upscaleOnly)
+		doctorOnly := doctorOnlyMissingAssets(settings, china, includeLoras, ui.upscaleChk.Checked(), selectedUpscaleMode, upscaleOnly)
 		var rows []string
 		var total int64
 		for _, m := range items {
@@ -203,7 +207,12 @@ func (a *App) showDownloadDialog(owner walk.Form, settings Settings, doc *doctor
 			rows = append(rows, fmt.Sprintf("%s · %s · %s%s", modelAssetLabel(m), humanBytes(m.Size), m.Kind, tag))
 		}
 		if len(rows) == 0 {
-			rows = []string{L("没有缺失的模型，可以直接生成。", "Nothing is missing — you are ready to render.")}
+			msg := L("没有缺失的模型，可以直接生成。", "Nothing is missing — you are ready to render.")
+			if len(doctorOnly) > 0 {
+				msg = L("没有缺失的模型，可以直接生成。已找到所需模型并记录了路径，不会重复下载；但 tela doctor 可能无法识别这些路径（不影响使用）。",
+					"Nothing is missing — you are ready to render. Required models were found and their paths recorded, so nothing will be re-downloaded. tela doctor may not recognize these paths, but generation is unaffected.")
+			}
+			rows = []string{msg}
 			ui.startBtn.SetEnabled(false)
 		} else {
 			ui.startBtn.SetEnabled(atomic.LoadInt32(&running) == 0)
@@ -213,8 +222,12 @@ func (a *App) showDownloadDialog(owner walk.Form, settings Settings, doc *doctor
 		if china {
 			mirror = "ModelScope"
 		}
-		_ = ui.status.SetText(fmt.Sprintf(L("镜像：%s · 待下载 %d 个文件 · 共 %s", "Mirror: %s · %d file(s) · %s total"),
-			mirror, len(items), humanBytes(total)))
+		status := fmt.Sprintf(L("镜像：%s · 待下载 %d 个文件 · 共 %s", "Mirror: %s · %d file(s) · %s total"),
+			mirror, len(items), humanBytes(total))
+		if len(items) == 0 && len(doctorOnly) > 0 {
+			status = L("模型已就绪（通过绝对路径发现）。tela doctor 可能报错，但不影响使用。", "Models are ready (found via absolute paths). tela doctor may report errors, but generation is unaffected.")
+		}
+		_ = ui.status.SetText(status)
 		if atomic.LoadInt32(&running) == 0 {
 			ui.prog.SetValue(0)
 		}

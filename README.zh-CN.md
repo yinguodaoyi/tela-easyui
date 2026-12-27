@@ -4,7 +4,7 @@
 
 **面向 [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) 与 MiniMax-H3 的便携、零界面显存占用的原生 Windows 桌面 GUI。**
 
-[![Release v0.1.5](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
+[![Release v0.1.6](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Windows x64](docs/assets/badges/platform.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Built with Go/Win32](docs/assets/badges/built-with-go.svg)](https://golang.org/)
 [![Apache-2.0](docs/assets/badges/license.svg)](LICENSE)
@@ -32,7 +32,7 @@
 - **📦 零 Python，真正便携** —— 没有 Python 版本冲突、虚拟环境或节点图。解压后双击 `Tela-EasyUI.exe` 即可。
 - **🎮 原生 Win32 GUI，不抢显存** —— 基于原生 Windows 控件，而非 Electron/WebView/Gradio 这类浏览器套壳。没有浏览器合成器占用 GPU 显存，显存全部留给推理本身。
 - **🌐 内置模型下载 + 双镜像** —— 自动检测缺失的 H3 权重与加速 LoRA，并下载到正确目录。默认 Hugging Face，中国大陆可切换 ModelScope 加速；支持断点续传（`aria2c`）。
-- **💾 复用已有 ComfyUI 模型** —— 已经在用 ComfyUI？在设置里指向现有模型目录即可直接共享权重，无需重复下载浪费磁盘。
+- **💾 复用已有模型权重** —— 可递归扫描任意目录复用已有权重：同盘创建 0 占用硬链接（不复制），跨盘通过绝对路径直接使用。
 - **🎬 完整 MiniMax-H3 工作流** —— 把复杂的 `tela` 参数变成清晰的可视化控件：
   - **文生图 / 图生图**（单张 PNG，可选参考图）
   - **参考视频生成**（图片/视频/音频参考，S1/S2 说话人）
@@ -47,7 +47,7 @@
 |:------ |:-------------- |:----------------------------- |:--------------------------- |
 | 环境配置   | 手动命令行与路径       | Python + 依赖 + 节点              | **零配置便携 ZIP**               |
 | 界面显存占用 | `0 MB`         | 浏览器 GPU 进程（约 500 MB – 1.5 GB） | **约 0 MB（原生 Win32）**        |
-| 模型管理   | 手动下载与放置        | 手动下载与放置                       | **自动下载 + 双镜像 + ComfyUI 复用** |
+| 模型管理   | 手动下载与放置        | 手动下载与放置                       | **自动下载 + 双镜像 + 递归扫描/硬链接复用** |
 | 易用性    | 学习曲线陡峭         | 复杂节点图                         | **直观 GUI + 提示词向导**          |
 | 便携性    | 依赖本机环境         | 需要安装                          | **复制文件夹即可运行**               |
 
@@ -56,7 +56,7 @@
 1. 从 [Releases 页面](https://github.com/yinguodaoyi/tela-easyui/releases) 下载最新便携包，解压到任意位置。
 2. 双击 `Tela-EasyUI.exe`。
 3. 如提示缺少模型，点击 **下载缺失模型**（仅当想用 ModelScope 时才勾选 **中国大陆**）。
-4. *(可选)* 在 **设置** 中关联已有 ComfyUI 模型目录，直接复用权重。
+4. *（可选）* 在**设置**中使用“递归扫描指定目录”复用已有模型权重（同盘硬链接不占额外空间，跨盘使用绝对路径）。
 5. 选择工作流，可打开 **提示词向导**，填入素材后点击 **开始生成**。
 6. 成品保存在 `outputs\`，文件名自动编号，不会覆盖。
 
@@ -113,7 +113,7 @@
 - 架构与构建说明：`go project/ARCHITECTURE.md`
 - 变更记录 / 模型版本锁定：`go project/DEVELOPMENT_LOG.md`
 - 打包脚本：`go project/release.ps1`
-- GUI 版本：`0.1.5`；内置引擎：`sfumato tela 0.5.26 (abi v5)`
+- GUI 版本：`0.1.6`；内置引擎：`sfumato tela 0.6.1 (abi v5)`
 
 ## 🙏 致谢
 

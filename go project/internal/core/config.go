@@ -16,6 +16,10 @@ type Settings struct {
 	OutputDir      string `json:"outputDir"`
 	TelaExe        string `json:"telaExe,omitempty"`
 	Language       string `json:"language"`
+	// ModelPaths maps a canonical model filename (lowercase) to an absolute
+	// path discovered by recursively scanning subfolders. It lets scattered
+	// ComfyUI weights be reused without duplicating files on disk.
+	ModelPaths map[string]string `json:"modelPaths,omitempty"`
 }
 
 func DefaultSettings() Settings {

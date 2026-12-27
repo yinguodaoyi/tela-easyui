@@ -4,7 +4,7 @@
 
 **A portable, zero-UI-overhead native Windows desktop GUI for [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) and MiniMax-H3.**
 
-[![Release v0.1.5](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
+[![Release v0.1.6](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Windows x64](docs/assets/badges/platform.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Built with Go/Win32](docs/assets/badges/built-with-go.svg)](https://golang.org/)
 [![Apache-2.0](docs/assets/badges/license.svg)](LICENSE)
@@ -32,7 +32,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 - **📦 Zero Python, truly portable** — no Python version conflicts, virtual environments, or node graphs. Unzip and launch `Tela-EasyUI.exe`.
 - **🎮 Native Win32 GUI, no browser GPU tax** — built on native Windows controls rather than Electron/WebView/Gradio. There is no browser compositor competing for VRAM; GPU memory goes to inference, not to drawing the interface.
 - **🌐 Built-in model downloader with dual mirrors** — missing H3 weights and acceleration LoRAs are detected and fetched into the right folders. Use Hugging Face by default, or switch to ModelScope for faster downloads in mainland China. Downloads resume after interruption (`aria2c`).
-- **💾 Reuse existing ComfyUI models** — already have the weights? Point Tela-EasyUI at your ComfyUI models directory in Settings instead of downloading duplicates.
+- **💾 Reuse existing ComfyUI models** — recursively scan any folder to reuse existing weights: same-drive zero-space hard links (no copy), cross-drive models used by absolute path.
 - **🎬 Full MiniMax-H3 workflow suite** — complex `tela` flags become clear visual controls:
   - **Text-to-Image / Image-to-Image** (single PNG output, optional reference images)
   - **Reference-to-Video** (image, video and audio references, S1/S2 speakers)
@@ -47,7 +47,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 |:----------------- |:--------------------------- |:-------------------------------------- |:------------------------------------------------ |
 | Environment setup | Manual CLI & paths          | Python + dependencies + nodes          | **Zero-config portable ZIP**                     |
 | UI VRAM overhead  | `0 MB`                      | Browser GPU process (~500 MB – 1.5 GB) | **~0 MB (native Win32)**                         |
-| Model management  | Manual download & placement | Manual download & placement            | **Auto-download + dual mirrors + ComfyUI reuse** |
+| Model management  | Manual download & placement | Manual download & placement            | **Auto-download + dual mirrors + recursive scan / hard-link reuse** |
 | Ease of use       | Steep learning curve        | Complex node graphs                    | **Intuitive GUI + prompt wizard**                |
 | Portability       | Machine-dependent           | Install required                       | **Copy the folder and run**                      |
 
@@ -56,7 +56,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 1. Download the latest portable archive from the [Releases page](https://github.com/yinguodaoyi/tela-easyui/releases) and extract it anywhere on Windows.
 2. Double-click `Tela-EasyUI.exe`.
 3. If prompted about missing models, click **Download models** (choose **Mainland China** only if you want ModelScope).
-4. *(Optional)* In **Settings**, link an existing ComfyUI models folder to reuse weights you already have.
+4. *(Optional)* In **Settings**, use **Recursive scan** to reuse existing model weights from any folder (same-drive hard links, no duplicates).
 5. Pick a workflow, optionally open **Prompt Wizard**, fill in media, then click **Start generation**.
 6. Outputs are saved to `outputs\` with auto-numbered filenames — no overwrite.
 
@@ -113,7 +113,7 @@ Upstream sources, pinned revisions and SHA-256 checksums: `DEVELOPMENT_LOG.md`.
 - Architecture and build notes: `go project/ARCHITECTURE.md`
 - Change history / model pins: `go project/DEVELOPMENT_LOG.md`
 - Release packaging: `go project/release.ps1`
-- GUI version: `0.1.5`; bundled engine: `sfumato tela 0.5.26 (abi v5)`
+- GUI version: `0.1.6`; bundled engine: `sfumato tela 0.6.1 (abi v5)`
 
 ## 🙏 Acknowledgments
 

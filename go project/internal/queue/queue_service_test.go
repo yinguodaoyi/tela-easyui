@@ -320,7 +320,7 @@ func TestCancelActiveTaskContinuesQueueAndRetriesAtEnd(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, func() bool {
 		st := s.Status()
-		return st.ActiveTaskID == "t1" && st.ServerRunning
+		return st.ActiveTaskID == "t1" && st.ServerRunning && fb.Stats().Submitted == 1
 	})
 	if err := s.CancelTask("t1"); err != nil {
 		t.Fatalf("cancel: %v", err)

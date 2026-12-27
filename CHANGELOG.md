@@ -1,5 +1,30 @@
 # Tela-EasyUI 更新日志 / Changelog
 
+## v0.1.6
+
+> 本次更新修复了设置/目录浏览不能全局访问的问题，新增递归扫描指定目录复用已有模型权重（节省硬盘空间），并将内置 tela 推理引擎升级到 `0.6.1 (abi v5)`。
+> GUI 版本为 `0.1.6`（`go project/envcheck.go`）；绿色包内置引擎为 `sfumato tela 0.6.1 (abi v5)`。
+
+### 模型目录与硬盘占用
+- 设置窗口中「ComfyUI 模型目录 / 工作目录（tela）/ 视频输出目录」的浏览按钮改为全局浏览（可从“此电脑”选择任意盘符/文件夹），不再受限于工作目录子目录。
+- 新增“递归扫描指定目录（复用已有权重）”：递归扫描指定文件夹及所有子文件夹，按文件名识别模型并记录绝对路径；同盘符时创建 0 额外占用的 NTFS 硬链接到 `<workDir>/models/` 供引擎复用，不修改被扫描目录内容。
+- 跨盘符时不复制大模型文件：保留绝对路径供 GUI 生成使用；硬链接失败不回退复制，避免重复占用几十 GB 空间。
+
+### 下载缺失模型 / doctor 提示
+- “下载缺失模型”会把递归扫描发现的可用模型计入已就绪状态，不会重复下载。
+- 若模型仅通过绝对路径发现（跨盘、doctor 可能无法识别该位置），界面提示“没有缺失的模型，可以直接生成。已找到所需模型并记录了路径，不会重复下载；但 tela doctor 可能无法识别这些路径（不影响使用）”。模型已在正常根目录/硬链接可见时不显示该提示。
+
+### 引擎
+- 内置 tela 推理引擎升级到 `sfumato tela 0.6.1 (abi v5)`。
+
+### English summary
+- Fixed folder browse dialogs so settings paths can be selected from anywhere on the PC (not limited to the work directory).
+- Added recursive model scan: finds existing weights in a selected folder and all subfolders, records absolute paths, and creates zero-space NTFS hard links on the same drive (scanned folders are never modified). Cross-drive models are reused by absolute path without copying large files.
+- “Download missing models” now treats recursively discovered models as ready (no re-download). When models are only discoverable via absolute paths (cross-drive; `tela doctor` may not recognize them), the UI shows a clear non-blocking note while still reporting models ready for generation.
+- Bundled tela inference engine upgraded to `sfumato tela 0.6.1 (abi v5)`.
+
+---
+
 ## v0.1.5（绿色发布版 / portable release）
 
 > 本文件记录 `v0.1.4`（`origin/main`）之后的全部更新，涵盖 2026-12-21 ～ 2026-12-23 的队列系统、serve 智能路由、11 步提示词向导、问题汇总修复与内置帮助功能。

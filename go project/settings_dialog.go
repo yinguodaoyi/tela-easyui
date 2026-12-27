@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -37,7 +38,7 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 	}
 	dlg.SetTitle(L("设置", "Settings"))
 	applyDarkForm(dlg)
-	_ = dlg.SetMinMaxSize(walk.Size{Width: 920, Height: 720}, walk.Size{})
+	_ = dlg.SetMinMaxSize(walk.Size{Width: 920, Height: 800}, walk.Size{})
 	root := walk.NewVBoxLayout()
 	root.SetMargins(walk.Margins{HNear: 12, VNear: 10, HFar: 12, VFar: 10})
 	root.SetSpacing(8)
@@ -82,6 +83,44 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 		"The ComfyUI folder is read-only; tela models, cache and spill live under the work dir."))
 	_ = note
 
+	// Recursive model discovery: locates weights scattered in arbitrary nested
+	// folders, remembers their absolute paths and hardlinks them into
+	// <workDir>/models so the engine (doctor/serve/render) can reuse them.
+	scanBox, scanLayout := newDarkGroup(dlg, L("递归扫描指定目录（复用已有权重）", "Recursively scan a folder (reuse existing weights)"))
+	scanHint := newDarkText(scanBox, L("递归扫描指定文件夹和所有的子文件夹，记录模型绝对路径，并在同盘符时创建0占用的硬链接，不修改指定文件夹中内容。",
+		"Recursively scans the selected folder and all its subfolders, records absolute model paths, and creates zero-space hard links when on the same drive; the scanned folder's contents are never modified."))
+	_ = scanHint
+	rootRow, rootBox := newRow(scanBox)
+	newFixedDarkText(rootRow, L("额外扫描根目录", "Extra scan roots"), 132)
+	extraRootsEdit, _ := walk.NewLineEdit(rootRow)
+	applyDarkInput(dlg, extraRootsEdit)
+	_ = extraRootsEdit.SetMinMaxSize(walk.Size{Width: 200}, walk.Size{})
+	_ = extraRootsEdit.SetText(L("可填盘符或目录，多个用 ; 分隔，如 D:\\；留空仅扫描上述两个目录",
+		"Drive or folder, separated by ; e.g. D:\\; empty = only the two folders above"))
+	extraBrowse := newButton(rootRow, L("浏览…", "Browse…"), 62)
+	extraBrowse.Clicked().Attach(func() {
+		if p := browseGlobalFolder(dlg, L("选择扫描根目录", "Choose scan root"), ""); p != "" {
+			cur := strings.TrimSpace(extraRootsEdit.Text())
+			if cur == "" || strings.HasPrefix(cur, L("可填盘符", "Drive or folder")) {
+				_ = extraRootsEdit.SetText(p)
+			} else if !strings.Contains(cur, p) {
+				_ = extraRootsEdit.SetText(cur + "; " + p)
+			}
+		}
+	})
+	_ = rootBox.SetStretchFactor(extraRootsEdit, 1)
+
+	scanRow, scanRowBox := newRow(scanBox)
+	scanBtn := newButton(scanRow, L("递归扫描并链接", "Scan recursively & link"), 168)
+	scanStatus := newDarkText(scanRow, L("未扫描", "Not scanned"))
+	_ = scanRowBox.SetStretchFactor(scanStatus, 1)
+	scanOut := newMultiText(scanBox, 88)
+	_ = scanOut.SetReadOnly(true)
+	if f := newMonoFont(); f != nil {
+		scanOut.SetFont(f)
+	}
+	_ = scanLayout.SetStretchFactor(scanOut, 1)
+
 	docBox, docLayout := newDarkGroup(dlg, L("环境检查 tela doctor", "Environment check (tela doctor)"))
 	docHint := newDarkText(docBox, L("检查 GPU、模型根目录、文本编码器、VAE、LoRA 与 ffmpeg。若出现 missing / not found，可先下载缺失模型。",
 		"Checks the GPU, model roots, text encoder, VAE, LoRA and ffmpeg. If anything is missing, download the missing models first."))
@@ -95,7 +134,6 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 	_ = docOut.SetReadOnly(true)
 	if f := newMonoFont(); f != nil {
 		docOut.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 	_ = docLayout.SetStretchFactor(docOut, 1)
 	_ = root.SetStretchFactor(docBox, 1)
@@ -109,11 +147,15 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 	_ = dlg.SetCancelButton(cancelBtn)
 	cancelBtn.Clicked().Attach(func() { dlg.Cancel() })
 
+	var scannedPaths map[string]string
+	var scanning int32
+
 	buildCurrent := func() Settings {
 		s := a.cfg.Settings
 		s.ComfyModelsDir = strings.TrimSpace(comfyEdit.Text())
 		s.WorkDir = strings.TrimSpace(workEdit.Text())
 		s.OutputDir = strings.TrimSpace(outEdit.Text())
+		s.ModelPaths = core.MergeModelPaths(a.cfg.Settings.ModelPaths, scannedPaths)
 		if langCombo.CurrentIndex() == 1 {
 			s.Language = string(langZH)
 		} else {
@@ -121,6 +163,74 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 		}
 		return s
 	}
+
+	scanBtn.Clicked().Attach(func() {
+		if !atomic.CompareAndSwapInt32(&scanning, 0, 1) {
+			return
+		}
+		defer atomic.StoreInt32(&scanning, 0)
+		s := buildCurrent()
+		var roots []string
+		for _, r := range []string{s.ComfyModelsDir, s.WorkDir} {
+			if strings.TrimSpace(r) != "" {
+				roots = append(roots, strings.TrimSpace(r))
+			}
+		}
+		for _, r := range strings.Split(extraRootsEdit.Text(), ";") {
+			if r = strings.TrimSpace(r); r != "" && !strings.HasPrefix(r, L("可填盘符", "Drive or folder")) {
+				roots = append(roots, r)
+			}
+		}
+		scanBtn.SetEnabled(false)
+		_ = scanStatus.SetText(L("扫描中…", "Scanning…"))
+		_ = scanOut.SetText(L("正在递归搜索子目录，请稍候…\r\n", "Recursively searching subfolders, please wait…\r\n"))
+
+		var closed int32
+		dlg.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
+			atomic.StoreInt32(&closed, 1)
+		})
+
+		go func() {
+			deferLogPanic("settings.modelScan")
+			res := core.ScanModelRoots(roots, func(dirs int) {
+				if atomic.LoadInt32(&closed) == 1 {
+					return
+				}
+				dlg.Synchronize(func() {
+					_ = scanStatus.SetText(fmt.Sprintf(L("扫描中… 已检查 %d 个目录", "Scanning… %d folders checked"), dirs))
+				})
+			})
+			if atomic.LoadInt32(&closed) == 1 {
+				return
+			}
+			scannedPaths = core.MergeModelPaths(scannedPaths, res.Found)
+			linked, skipped := core.LinkDiscoveredModels(s, scannedPaths)
+			dlg.Synchronize(func() {
+				keys := make([]string, 0, len(scannedPaths))
+				for k := range scannedPaths {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				var b strings.Builder
+				b.WriteString(fmt.Sprintf(L("已检查 %d 个目录；找到 %d 个匹配模型；创建硬链接 %d 个；跨盘/跳过 %d 个。\r\n",
+					"Checked %d folders; found %d matching models; created %d hard links; skipped %d.\r\n"),
+					res.Dirs, len(res.Found), len(linked), len(skipped)))
+				if res.Truncated {
+					b.WriteString(L("注意：扫描达到时间/目录上限，请缩小扫描根目录后重试。\r\n",
+						"Note: scan hit its time/folder limit; narrow the scan roots and retry.\r\n"))
+				}
+				for _, k := range keys {
+					b.WriteString(scannedPaths[k] + "\r\n")
+				}
+				_ = scanOut.SetText(b.String())
+				scanOut.SetTextSelection(0, 0)
+				scanOut.ScrollToCaret()
+				_ = scanStatus.SetText(fmt.Sprintf(L("找到 %d 个模型，已链接 %d 个", "Found %d models, linked %d"), len(scannedPaths), len(linked)))
+				scanBtn.SetEnabled(true)
+				runDoctorInto(dlg, buildCurrent(), docOut, docStatus, runDocBtn)
+			})
+		}()
+	})
 
 	runDocBtn.Clicked().Attach(func() {
 		runDoctorInto(dlg, buildCurrent(), docOut, docStatus, runDocBtn)
@@ -197,7 +307,7 @@ func (a *App) showSettingsDialog(autoDoctor bool) {
 		dlg.Accept()
 	})
 
-	_ = dlg.SetSize(walk.Size{Width: 920, Height: 720})
+	_ = dlg.SetSize(walk.Size{Width: 920, Height: 800})
 	dlg.Run()
 	if restart {
 		a.restartApp()
@@ -227,7 +337,7 @@ func dialogDirRow(parent walk.Container, owner walk.Form, label, value string) *
 	applyDarkInput(owner, edit)
 	_ = edit.SetText(value)
 	_ = edit.SetMinMaxSize(walk.Size{Width: 200}, walk.Size{})
-	btn := newButton(row, L("浏览…", "Browse…"), 62)
+	btn := newButton(row, L("浏览…", "Browse…"), 78)
 	btn.Clicked().Attach(func() { browseDir(owner, edit) })
 	_ = box.SetStretchFactor(edit, 1)
 	return edit
@@ -378,7 +488,6 @@ func (a *App) showCommandDialog(p *plan) {
 	_ = te.SetText(body)
 	if f := newMonoFont(); f != nil {
 		te.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 	_ = root.SetStretchFactor(te, 1)
 

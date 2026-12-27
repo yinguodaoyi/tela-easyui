@@ -458,9 +458,8 @@ func (a *App) showHelpDialog(owner walk.Form) {
 	_ = dlg.SetLayout(root)
 
 	head := newDarkText(dlg, L("Tela-EasyUI 使用帮助（中文）", "Tela-EasyUI Help (English)"))
-	if f, err := walk.NewFont(preferredUIFontFamily(), 12, walk.FontBold); err == nil {
+	if f := uiFont(12, walk.FontBold); f != nil {
 		head.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 
 	body, bodyLay := newRow(dlg)

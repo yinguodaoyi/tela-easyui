@@ -300,7 +300,7 @@ func TestQueueRebuildImageWithLoraFallsBack(t *testing.T) {
 	if router.Route(spec.Request.Kind, spec.Request).UseServe {
 		t.Fatal("image+LoRA is not proven via serve and must stay one-shot")
 	}
-	if !hasPlanArg(spec.Plan.Args, "--lora", lora8Step+":1.0") {
+	if !hasPlanLoraArg(spec.Plan.Args, lora8Step) {
 		t.Fatalf("lora missing from one-shot fallback plan: %s", spec.Plan.Display)
 	}
 	if len(spec.Plan.Args) == 0 {

@@ -89,6 +89,18 @@ func UpscaleModelCatalog(selected string) []ModelAsset {
 }
 
 func MissingAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest bool) []ModelAsset {
+	return missingAssetsBy(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, includeSelfTest, false)
+}
+
+// DoctorUnrecognizedAssets returns required assets that are usable for generation
+// (resolved via absolute/discovered paths) but not visible to tela doctor through
+// normal model roots. This happens for cross-volume discovered models when a hard
+// link could not be created.
+func DoctorUnrecognizedAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest bool) []ModelAsset {
+	return missingAssetsBy(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, includeSelfTest, true)
+}
+
+func missingAssetsBy(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest, doctorUnrecognized bool) []ModelAsset {
 	var assets []ModelAsset
 	if !upscaleOnly {
 		assets = ModelCatalog(china)
@@ -101,13 +113,22 @@ func MissingAssets(s Settings, china, includeLoras, includeUpscalers bool, upsca
 		if m.Upscaler && !includeUpscalers || m.Optional && !includeLoras {
 			continue
 		}
-		if !ModelPresent(s, m) {
+		present := ModelPresent(s, m)
+		if doctorUnrecognized {
+			if present && !ModelDoctorVisible(s, m) {
+				out = append(out, m)
+			}
+			continue
+		}
+		if !present {
 			out = append(out, m)
 		}
 	}
 	if includeSelfTest {
 		t := ModelAsset{Kind: "test", Name: "h3-download-selftest.txt", Size: 12531, LabelZH: "下载器自检文件", LabelEN: "Downloader self-test file", HFRepo: "Comfy-Org/MiniMax-H3", HFPath: "README.md", MSRepo: "Comfy-Org/MiniMax-H3", MSPath: "README.md"}
-		if !FileExists(filepath.Join(s.WorkDir, "models", t.Kind, t.Name)) {
+		if doctorUnrecognized {
+			// self-test file is not a generation model and not checked by doctor.
+		} else if !FileExists(filepath.Join(s.WorkDir, "models", t.Kind, t.Name)) {
 			out = append(out, t)
 		}
 	}
@@ -131,16 +152,88 @@ func ModelPresent(s Settings, m ModelAsset) bool {
 	return FindModelFile(s, m.Kind, m.Name) != ""
 }
 
-func HasModelMatching(s Settings, subdir, prefix string) bool {
+// ModelDoctorVisible reports whether the asset is visible to tela doctor through
+// the normal model roots (workDir/models and ComfyModelsDir). It intentionally
+// ignores absolute ModelPaths discovered by recursive scans: those paths work for
+// GUI generation, but doctor may not recognize them.
+func ModelDoctorVisible(s Settings, m ModelAsset) bool {
+	if m.Upscaler {
+		return findModelFileInRoots(s, m.Kind, m.Name) != ""
+	}
+	switch m.Kind {
+	case "text_encoders":
+		return findTextEncoderInRoots(s) != ""
+	case "vae":
+		prefix := "minimax_h3_video_vae"
+		if strings.Contains(strings.ToLower(m.Name), "audio") {
+			prefix = "minimax_h3_audio_vae"
+		}
+		return hasModelMatchingInRoots(s, "vae", prefix)
+	}
+	return findModelFileInRoots(s, m.Kind, m.Name) != ""
+}
+
+func findModelFileInRoots(s Settings, subdir, name string) string {
+	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		p := filepath.Join(root, subdir, name)
+		if FileExists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func hasModelMatchingInRoots(s Settings, subdir, prefix string) bool {
+	lowPrefix := strings.ToLower(prefix)
 	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
 		entries, err := os.ReadDir(filepath.Join(root, subdir))
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), strings.ToLower(prefix)) {
+			if !e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), lowPrefix) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func findTextEncoderInRoots(s Settings) string {
+	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
+		entries, err := os.ReadDir(filepath.Join(root, "text_encoders"))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			n := strings.ToLower(e.Name())
+			if !e.IsDir() && isTextEncoderName(n) {
+				return filepath.Join(root, "text_encoders", e.Name())
+			}
+		}
+	}
+	return ""
+}
+
+func HasModelMatching(s Settings, subdir, prefix string) bool {
+	lowPrefix := strings.ToLower(prefix)
+	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
+		entries, err := os.ReadDir(filepath.Join(root, subdir))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), lowPrefix) {
+				return true
+			}
+		}
+	}
+	for _, p := range s.ModelPaths {
+		if strings.HasPrefix(strings.ToLower(filepath.Base(p)), lowPrefix) && FileExists(p) {
+			return true
 		}
 	}
 	return false
@@ -156,7 +249,25 @@ func FindModelFile(s Settings, subdir, name string) string {
 			return p
 		}
 	}
+	if p := s.ModelPaths[ModelKey(name)]; p != "" && FileExists(p) {
+		return p
+	}
 	return ""
+}
+
+func isTextEncoderName(n string) bool {
+	if !isModelExt(n) {
+		return false
+	}
+	if !strings.Contains(n, "qwen3vl") && !strings.Contains(n, "text_encoder") && !strings.Contains(n, "text-encoder") {
+		return false
+	}
+	for _, bad := range []string{"vae", "lora", "diffusion", "checkpoint"} {
+		if strings.Contains(n, bad) {
+			return false
+		}
+	}
+	return true
 }
 
 func FindTextEncoder(s Settings) string {
@@ -168,9 +279,15 @@ func FindTextEncoder(s Settings) string {
 		}
 		for _, e := range entries {
 			n := strings.ToLower(e.Name())
-			if !e.IsDir() && strings.HasSuffix(n, ".safetensors") && strings.Contains(n, "minimax_h3") {
+			if !e.IsDir() && isTextEncoderName(n) {
 				candidates = append(candidates, filepath.Join(root, "text_encoders", e.Name()))
 			}
+		}
+	}
+	for _, p := range s.ModelPaths {
+		n := strings.ToLower(filepath.Base(p))
+		if isTextEncoderName(n) && FileExists(p) {
+			candidates = append(candidates, p)
 		}
 	}
 	rank := func(p string) int {
