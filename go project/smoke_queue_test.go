@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -286,4 +287,164 @@ func TestSmokeQueueImage(t *testing.T) {
 		t.Fatalf("router did not start a serve session\nlogs:\n%s", dumpLogs())
 	}
 	t.Logf("task=%s output=%s size=%d", id, outPath, st.Size())
+}
+
+// TestSmokeQueueRef2VServe reproduces the queue mode=ref2v serve failure from
+// tela 0.6.1 ("serve video job failed: ... cannot upgrade shared ledger gate"):
+// two sequential ref2v tasks with an image reference (<Picture 1>) and the 4-step
+// ref2v LoRA run through queue -> router -> serve on the bundled tela runtime.
+// It uses D:\tela\models (read-only) so it never touches ComfyUI-Shared. Run alone.
+//
+//	TELA_SMOKE_QUEUE_REF2V=1 go test -run TestSmokeQueueRef2VServe -count=1 -v -timeout 30m .
+func TestSmokeQueueRef2VServe(t *testing.T) {
+	if os.Getenv("TELA_SMOKE_QUEUE_REF2V") != "1" {
+		t.Skip("set TELA_SMOKE_QUEUE_REF2V=1 to run the real queue ref2v serve smoke test")
+	}
+
+	exe := `D:\tela\bin\tela.exe`
+	modelsDir := `D:\tela\models`
+	refImage := `D:\tela\outputs\_agent_smoke_first.png`
+	baseSettings := core.Settings{WorkDir: `D:\tela`, ComfyModelsDir: modelsDir}
+	for _, p := range []string{
+		exe,
+		refImage,
+		core.FindModelFile(baseSettings, "diffusion_models", router.CheckpointRef2V),
+		core.FindModelFile(baseSettings, "loras", lora4Step),
+		core.FindTextEncoder(baseSettings),
+	} {
+		if strings.TrimSpace(p) == "" {
+			t.Skipf("required model path unresolved (exe/models in D:\\tela)")
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Skipf("required file missing: %s: %v", p, err)
+		}
+	}
+
+	settings := core.DefaultSettings()
+	settings.WorkDir = `D:\tela`
+	settings.ComfyModelsDir = modelsDir
+	settings.OutputDir = `D:\tela\outputs`
+	settings.TelaExe = exe
+
+	a := &App{cfg: Config{Settings: settings}, logCh: make(chan logEvent, 256)}
+	var logsMu sync.Mutex
+	var logs []string
+	addLog := func(line string) {
+		logsMu.Lock()
+		logs = append(logs, line)
+		if len(logs) > 400 {
+			logs = logs[len(logs)-400:]
+		}
+		logsMu.Unlock()
+	}
+	dumpLogs := func() string {
+		logsMu.Lock()
+		defer logsMu.Unlock()
+		return strings.Join(logs, "\n")
+	}
+
+	svc, err := queue.New(queue.Options{
+		Path: filepath.Join(t.TempDir(), "queue.json"),
+		Backend: func(context.Context) (engine.Backend, error) {
+			return router.New(router.Options{
+				ServeForSession: func(key router.SessionKey) (engine.Backend, error) {
+					return serve.NewLocalBackend(serve.Options{
+						Settings:    settings,
+						Listen:      "127.0.0.1:18769",
+						Checkpoint:  key.Checkpoint,
+						LoraFile:    key.LoraFile,
+						LoraWeight:  key.LoraWeight,
+						LoraSampler: key.LoraSampler,
+						LoraShift:   key.LoraShift,
+						LoraKnots:   key.LoraKnots,
+						LoraSteps:   key.LoraSteps,
+						OnLine:      func(line string) { addLog("[serve] " + line) },
+					}), nil
+				},
+				Oneshot: func() engine.Backend {
+					return oneshot.New(oneshot.Options{
+						WorkDir: settings.WorkDir,
+						Env:     settings.Env(),
+						OnLine:  func(line string) { addLog("  " + line) },
+					})
+				},
+				BuildOneshotPlan: a.buildOneshotPlanFromRequest,
+				OnLog:            func(line string) { addLog("[router] " + line) },
+			}), nil
+		},
+		BuildSpec: a.buildQueueSpec,
+		Finalize:  a.finalizeQueueResult,
+		Now:       time.Now,
+		OnLog:     func(line string) { addLog("[queue] " + line) },
+	})
+	if err != nil {
+		t.Fatalf("queue.New: %v", err)
+	}
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	var ids, outs []string
+	for i := 1; i <= 2; i++ {
+		outPath := filepath.Join(settings.OutputDir, fmt.Sprintf("_agent_smoke_queue_ref2v_%d.mp4", i))
+		_ = os.Remove(outPath)
+		id, err := svc.Add(core.TaskRecord{
+			Mode:   modeRef,
+			Title:  fmt.Sprintf("smoke queue ref2v serve %d", i),
+			Prompt: "subject_definitions:\n<S1> is the subject shown in <Picture 1>.\n\n<S1> slowly turns around in place, smooth natural motion, static camera.",
+			Params: core.TaskParams{
+				Size:        "640x384",
+				Orientation: "auto",
+				Vram:        "auto",
+				Frames:      "22",
+				Seed:        i,
+				AudioMode:   core.AudioModeNone,
+				RefLora:     lora4Step,
+			},
+			Inputs: core.TaskInputs{Images: []string{refImage}},
+			Output: core.TaskOutput{
+				Dir:     settings.OutputDir,
+				Prefix:  fmt.Sprintf("_agent_smoke_queue_ref2v_%d", i),
+				BaseNum: 1,
+				Version: 1,
+				Ext:     ".mp4",
+				Path:    outPath,
+			},
+		})
+		if err != nil {
+			t.Fatalf("queue Add #%d: %v", i, err)
+		}
+		ids = append(ids, id)
+		outs = append(outs, outPath)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancel()
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("queue Start: %v", err)
+	}
+	if err := svc.WaitIdle(ctx); err != nil {
+		t.Fatalf("queue WaitIdle: %v\nlogs:\n%s", err, dumpLogs())
+	}
+
+	q := svc.State()
+	for i, id := range ids {
+		task := q.TaskByID(id)
+		if task == nil || task.Status != core.TaskStatusSucceeded {
+			t.Fatalf("task #%d = %+v\nlogs:\n%s", i+1, task, dumpLogs())
+		}
+		st, err := os.Stat(outs[i])
+		if err != nil || st.Size() == 0 {
+			t.Fatalf("output #%d missing/empty: %v size=%v\nlogs:\n%s", i+1, err, st, dumpLogs())
+		}
+		t.Logf("task #%d PASS: %s (%d bytes)", i+1, outs[i], st.Size())
+	}
+	all := dumpLogs()
+	if strings.Contains(all, "cannot upgrade shared ledger gate") {
+		t.Fatalf("ledger gate error still appeared on this runtime\nlogs:\n%s", all)
+	}
+	if strings.Contains(all, "using one-shot") || strings.Contains(all, "oneshot fallback") {
+		t.Fatalf("tasks fell back to one-shot instead of running on serve\nlogs:\n%s", all)
+	}
+	if n := strings.Count(all, "serve session started"); n != 1 {
+		t.Fatalf("serve sessions started = %d, want 1 (session reuse across 2 tasks)\nlogs:\n%s", n, all)
+	}
 }

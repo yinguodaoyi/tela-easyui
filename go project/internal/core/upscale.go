@@ -36,16 +36,7 @@ type UpscaleRequest struct {
 }
 
 func FindUpscalerModel(s Settings, subdir, name string) string {
-	for _, root := range []string{s.ComfyModelsDir, s.ModelsDir()} {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		p := filepath.Join(root, subdir, name)
-		if FileExists(p) {
-			return p
-		}
-	}
-	return ""
+	return FindModelFile(s, subdir, name)
 }
 
 // BuildUpscalePlan converts UI-independent values into the tela invocation.

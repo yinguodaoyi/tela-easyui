@@ -2,7 +2,7 @@
 	[string]$Root = 'D:\tela\tela-easyui',
 	[string]$RuntimeRoot = '',
 	[string]$Out = 'D:\tela\release',
-	[string]$Version = '0.1.5',
+	[string]$Version = '0.1.6',
 	[switch]$SkipBuild,
 	[switch]$IncludeModels,
 	[switch]$Zip
@@ -79,9 +79,12 @@ foreach ($f in @('LICENSE', 'THIRD_PARTY_NOTICES.txt', 'tela-h3.cmd', 'tela-h3.p
 	if (Test-Path $s) { Copy-Item $s $stage -Force } else { Write-Warning "missing $f" }
 }
 
-# Documentation: English README at root + Chinese README.
-$readme = Join-Path $src 'README.md'
-$readmeZh = Join-Path $src 'README.zh-CN.md'
+# Documentation: English README at root + Chinese README. Prefer the canonical
+# repo-root files ($Root), falling back to $src for older layouts.
+$readme = Join-Path $Root 'README.md'
+if (-not (Test-Path $readme)) { $readme = Join-Path $src 'README.md' }
+$readmeZh = Join-Path $Root 'README.zh-CN.md'
+if (-not (Test-Path $readmeZh)) { $readmeZh = Join-Path $src 'README.zh-CN.md' }
 if (Test-Path $readme) { Copy-Item $readme (Join-Path $stage 'README.md') -Force } else { throw "missing README: $readme" }
 if (Test-Path $readmeZh) { Copy-Item $readmeZh (Join-Path $stage 'README.zh-CN.md') -Force } else { Write-Warning "missing README.zh-CN.md" }
 
@@ -126,7 +129,7 @@ foreach ($n in $need) {
 	if (-not (Test-Path $dst)) { throw "missing required runtime file: bin\$n" }
 }
 
-# Tela 0.5.26 links cuBLASLt/cuDART 13; do not ship the unused CUDA 12 DLLs
+# Tela 0.5.26+ / 0.6.x (cu134) links cuBLASLt/cuDART 13; do not ship unused CUDA 12 DLLs
 # (~480 MB) when the engine only references the 13 runtime.
 $engineText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $stage 'bin\tela.exe'))) +
               [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $stage 'bin\tela.dll')))

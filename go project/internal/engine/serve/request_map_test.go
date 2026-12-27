@@ -116,8 +116,8 @@ func TestBuildImageEditMultipart(t *testing.T) {
 }
 
 func TestServeLoraArgs(t *testing.T) {
-	if got := serveLoraArgs(Options{}); len(got) != 0 {
-		t.Fatalf("base checkpoint must not add serve args: %v", got)
+	if got := serveLoraArgs(Options{}); !reflect.DeepEqual(got, []string{"--lora", "none"}) {
+		t.Fatalf("base checkpoint must pass --lora none to suppress default preset: %v", got)
 	}
 	knots := Options{
 		LoraFile: "turbo.safetensors", LoraWeight: "1.0", LoraSampler: "", LoraShift: "6/3",

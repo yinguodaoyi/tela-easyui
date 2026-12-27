@@ -168,6 +168,41 @@ func availableLoras(s Settings, mode string) []loraOption {
 			})
 		}
 	}
+	// Include LoRAs discovered in arbitrary nested ComfyUI subfolders.
+	// Sort ModelPaths values first so equal-basename dedupe is deterministic.
+	mpPaths := make([]string, 0, len(s.ModelPaths))
+	for _, p := range s.ModelPaths {
+		mpPaths = append(mpPaths, p)
+	}
+	sort.Slice(mpPaths, func(i, j int) bool {
+		return strings.ToLower(mpPaths[i]) < strings.ToLower(mpPaths[j])
+	})
+	for _, p := range mpPaths {
+		if !fileExists(p) {
+			continue
+		}
+		name := filepath.Base(p)
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		prof, ok := matchLoraProfile(key, mode)
+		if !ok {
+			continue
+		}
+		seen[key] = true
+		out = append(out, loraOption{
+			File:        p,
+			Label:       L(prof.LabelZH, prof.LabelEN),
+			Steps:       prof.Steps,
+			Shift:       prof.Shift,
+			Knots:       prof.Knots,
+			Sampler:     prof.Sampler,
+			Weight:      prof.Weight,
+			Recommended: prof.Recommended,
+			Note:        L(prof.NoteZH, prof.NoteEN),
+		})
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Recommended != out[j].Recommended {
 			return out[i].Recommended

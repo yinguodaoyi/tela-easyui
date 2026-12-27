@@ -164,6 +164,8 @@ func helpSectionsZH() []helpSection {
 				"常用设置：",
 				"  • 输出文件夹：生成结果保存位置，可在主界面右侧或设置中修改。",
 				"  • 模型目录：可指向已有 ComfyUI 模型目录以复用模型，避免重复下载。",
+				"  • 递归扫描复用权重：可扫描多个已有 ComfyUI 安装目录及任意盘符子文件夹；路径立即保存到 ModelPaths，同时供“下载缺失模型”检查、单次渲染和队列 serve 使用。同盘自动创建 0 占用硬链接到工作目录 models 下，跨盘绝不复制权重（直接使用绝对路径）。",
+				"  • 跨盘/非标准目录布局：GUI 会把主模型、文本编码器、视频/音频 VAE、LoRA 与分词器以绝对路径显式传给引擎（render --offline、serve --start-free --offline），tela doctor 命令行本身可能不识别这些路径，但生成不受影响。",
 				"  • 语言：支持中文/英文界面切换；帮助窗口会跟随当前界面语言显示对应版本。",
 				"  • 下载缺失模型：使用内置下载器获取核心模型、LoRA、超分模型，可选择 Hugging Face 或 ModelScope 镜像。",
 				"",
@@ -174,7 +176,7 @@ func helpSectionsZH() []helpSection {
 			title: "8  常见问题",
 			body: strings.Join([]string{
 				"Q1：点击生成后提示模型缺失？",
-				"  A：检查模型目录设置，点击“下载缺失模型”补齐所需模型。",
+				"  A：若其他盘符或已有 ComfyUI 文件夹里已有模型，先在“设置”中使用“递归扫描”复用权重（跨盘也不复制、立即保存生效）；确认没有后再点“下载缺失模型”补齐。",
 				"",
 				"Q2：显存不足或生成失败？",
 				"  A：降低分辨率、缩短时长、减少参考数量、关闭不必要的音频/LoRA，或把 VRAM 设为更保守档位。",
@@ -341,6 +343,8 @@ func helpSectionsEN() []helpSection {
 				"Common settings:",
 				"  • Output folder: where generated files are saved; editable on the right side of the main window and in Settings.",
 				"  • Model folder: can point to an existing ComfyUI models directory to reuse models.",
+				"  • Recursive model scan: scan existing ComfyUI installs and any subfolders across drives. Paths are saved immediately to ModelPaths and shared by Download models, one-shot render and queued serve. Same-drive weights get zero-space hard links under <WorkDir>/models; cross-drive weights are never copied and are used by absolute path.",
+				"  • Cross-drive / non-standard layouts: the GUI passes explicit absolute paths for checkpoint, text encoder, video/audio VAEs, LoRA and tokenizer (render --offline; serve --start-free --offline). The standalone tela doctor CLI may not see those paths, but rendering is unaffected.",
 				"  • Language: switch between Chinese and English UI; this help window follows the UI language.",
 				"  • Download models: fetch core models, LoRAs and upscalers from Hugging Face or ModelScope.",
 				"",
@@ -351,7 +355,7 @@ func helpSectionsEN() []helpSection {
 			title: "8  FAQ",
 			body: strings.Join([]string{
 				"Q1: It says models are missing when I start generation.",
-				"  A: Check the model folder setting and click Download models to fetch what is missing.",
+				"  A: If weights already exist in another drive or an existing ComfyUI folder, run Recursive scan in Settings first (reuses them without copying across drives, saved immediately); otherwise click Download models to fetch what is missing.",
 				"",
 				"Q2: Out of memory or generation fails.",
 				"  A: Lower resolution, shorten duration, reduce references, disable unused audio/LoRA, or choose a more conservative VRAM level.",
@@ -458,9 +462,8 @@ func (a *App) showHelpDialog(owner walk.Form) {
 	_ = dlg.SetLayout(root)
 
 	head := newDarkText(dlg, L("Tela-EasyUI 使用帮助（中文）", "Tela-EasyUI Help (English)"))
-	if f, err := walk.NewFont(preferredUIFontFamily(), 12, walk.FontBold); err == nil {
+	if f := uiFont(12, walk.FontBold); f != nil {
 		head.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 
 	body, bodyLay := newRow(dlg)

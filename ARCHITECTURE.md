@@ -1,8 +1,8 @@
 # Architecture and developer handoff
 
-Last updated: 2026-12-17  
-Application version: `0.1.4` (GUI)  
-Bundled engine verified in this workspace: `sfumato tela 0.5.22 (abi v5)`
+Last updated: 2026-12-30  
+Application version: `0.1.6` (GUI)  
+Bundled engine verified in this workspace: `sfumato tela 0.6.3 (abi v5)` (`cu134`)
 
 ## Product overview
 
@@ -40,7 +40,12 @@ Note: `release.ps1` defaults `$Root` to `D:\tela\tela-easyui` and derives its so
 | `widgets.go` | Shared Walk layout/control helpers, dark text/input helpers, path pickers, and command quoting helpers. |
 | `config.go` | Thin aliases/adapters that preserve the desktop layer's existing names while delegating storage and normalization to core. |
 | `internal/core/config.go` | Settings/UI state types, defaults, merge/normalization, config file paths, and JSON persistence. |
-| `internal/core/models.go` | Model catalog, local model discovery, missing-asset filtering, source selection, and downloader discovery. |
+| `internal/core/models.go` | Model catalog, missing-asset filtering (`ModelPresent`/`MissingAssets`/`ModelDoctorVisible`), source selection, and downloader discovery. |
+| `internal/core/model_resolve.go` | Single deterministic model resolver (precision ranking, safetensors header detection, tokenizer discovery, `BuildComponentArgs`, `ComponentFingerprint`, `ModelKey`/`FindModelFile`). Walk-free. |
+| `internal/core/model_scan.go` | Recursive model scan (`ScanModelRoots` skipping symlinks/cache dirs), `MergeModelPaths` dedup/pruning, precision-aware same-volume `LinkDiscoveredModels` (under `<WorkDir>/models` only). |
+| `internal/engine/serve/backend_local.go` | Local `tela serve` lifecycle/options (`--start-free --offline`, `serveLoraArgs`, `buildServeExtraArgs`, bare `model` ID via `checkpointModelID`). |
+| `internal/engine/serve/models_view.go` | Cross-drive `--models` view bridge for serve lazy checkpoint lookup (`serveModelsDirForCheckpoint` + native NTFS junction via `DeviceIoControl` under `<WorkDir>/.serve_models`). |
+| `internal/engine/router/router.go` | Session router with `SessionKey` (checkpoint/LoRA schedule/`ComponentSig`/`UseServe`), serve close/restart on `ComponentSig` change, and ledger-gate fallback to one-shot via `Options.BuildOneshotPlan`. |
 | `internal/core/upscale.go` | UI-independent upscale request validation and Tela render plan construction. |
 | `release.ps1` | Portable package assembly from the GitHub working copy (`D:\tela\tela-easyui` by default): builds GUI, stages runtime files, creates release folder/zip. |
 
@@ -52,11 +57,27 @@ Model catalog/discovery/download URL selection and upscale planning have already
 
 ## Model lookup and downloads
 
-- Existing models in the configured ComfyUI models directory are reused where supported.
-- Tela-owned downloaded models are stored beneath the configured work directory's `models` folder; the app does not write into ComfyUI.
+- Existing models in the configured ComfyUI models directory and in `Settings.ModelPaths` (populated by recursive scan) are reused where supported.
+- Tela-owned downloaded models are stored beneath the configured work directory's `models` folder; the app never writes into ComfyUI folders (including `ComfyUI-Shared`).
 - The downloader uses ModelScope when the user selects the Mainland China option and Hugging Face otherwise, and supports resumable transfers through aria2/curl discovery.
 - Upscaler catalog and model paths are in `internal/core/models.go`; command planning is in `internal/core/upscale.go`.
 - Keep model filenames, expected sizes, repositories, and download URLs in sync with `DEVELOPMENT_LOG.md` when updating model assets.
+
+### Unified model resolution invariant (cross-drive)
+
+- `internal/core/model_resolve.go` is the single source of truth for resolving checkpoint, text encoder, video VAE (encode/decode), audio VAE, image VAE, tokenizer, LoRAs and derived `--quant` flags. Both `ModelPresent` / `MissingAssets` ("Download missing models") and `buildPlan` (`run.go`) and `serve.LocalBackend` call into this resolver / `FindModelFile` / `BuildComponentArgs`.
+- **Invariant:** whatever scan and `MissingAssets` treat as present must also resolve via explicit paths for rendering, in both one-shot `render` and `serve`, cross-drive included. Never rely on the engine's internal directory search for discovered models.
+- `Settings.ModelPaths` is persisted immediately after a scan completes (`saveConfig` in `settings_dialog.go`), before the dialog closes. `MergeModelPaths` drops missing files and resolves competing keys deterministically (precision rank, depth, path).
+- Hard links are only created by `os.Link` on the same volume under `<WorkDir>/models` (precision-matched via canonical aliases, skipping non-H3/relayvsr/seedvr2 lookalikes); cross-volume linking never falls back to copying weights.
+
+### Serve startup and lazy-load model resolution (tela 0.6.3)
+
+- Local serve starts with `--start-free --offline`: `/health` becomes `ready` in ~2 s with `vram_loaded:false`, weights load lazily on first job, and offline mode prevents online `taeh3_decoder`/asset fetches. One-shot `render` also passes `--offline`.
+- `buildServeExtraArgs` always passes explicit absolute `--text-encoder`, `--video-vae`, `--video-vae-decode`, `--audio-vae` (`NeedAudio: true` because serve `/v1/models` `capabilities` are fixed from startup flags) and `--tokenizer` (plus optional `--image-vae` and `--quant`).
+- `serveLoraArgs` emits `--lora none` when `LoraFile == ""` to suppress `presets/default.txt`, and otherwise emits `--lora <abs>:<weight> --spark on --sampler ... --cfg 1.0 --shift ...` plus `--knots` or `--steps` (never forces `--steps` when `knots` is set; per-job HTTP multipart has no steps override so startup schedule governs).
+- Under `--start-free`, `tela serve` re-resolves the job's bare `model` name strictly at `<--models>/diffusion_models/<base>`. `serveModelsDirForCheckpoint` (`models_view.go`) ensures that path resolves to the exact resolved checkpoint: it reuses `modelsDir` when `<modelsDir>/diffusion_models/<base>` is already the same file, and otherwise creates `<WorkDir>/.serve_models/<sha256(dir)[:16]>/diffusion_models` as an NTFS directory junction (cross-volume, no admin, zero bytes copied) to `filepath.Dir(checkpoint)` via `FSCTL_SET_REPARSE_POINT` (stdlib `syscall`, fallback `os.Symlink`, never copying weights or touching ComfyUI). Removal of a stale link only uses `os.Remove` on the link itself, never `RemoveAll`.
+- HTTP multipart `model` is always the bare basename (`checkpointModelID`); absolute `model` gets HTTP 400 `invalid_value` and unknown names get 404.
+- Router `SessionKey` / `ComponentSig` tracks `ComponentFingerprint` when `UseServe` is set so switching checkpoint source/quantization restarts serve; `Router` ledger-gate fallback builds a full one-shot plan lazily via `Options.BuildOneshotPlan`.
 
 ## Walk theme and layout constraints
 

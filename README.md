@@ -4,7 +4,7 @@
 
 **A portable, zero-UI-overhead native Windows desktop GUI for [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) and MiniMax-H3.**
 
-[![Release v0.1.5](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
+[![Release v0.1.6](docs/assets/badges/release.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Windows x64](docs/assets/badges/platform.svg)](https://github.com/yinguodaoyi/tela-easyui/releases)
 [![Built with Go/Win32](docs/assets/badges/built-with-go.svg)](https://golang.org/)
 [![Apache-2.0](docs/assets/badges/license.svg)](LICENSE)
@@ -32,7 +32,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 - **📦 Zero Python, truly portable** — no Python version conflicts, virtual environments, or node graphs. Unzip and launch `Tela-EasyUI.exe`.
 - **🎮 Native Win32 GUI, no browser GPU tax** — built on native Windows controls rather than Electron/WebView/Gradio. There is no browser compositor competing for VRAM; GPU memory goes to inference, not to drawing the interface.
 - **🌐 Built-in model downloader with dual mirrors** — missing H3 weights and acceleration LoRAs are detected and fetched into the right folders. Use Hugging Face by default, or switch to ModelScope for faster downloads in mainland China. Downloads resume after interruption (`aria2c`).
-- **💾 Reuse existing ComfyUI models** — already have the weights? Point Tela-EasyUI at your ComfyUI models directory in Settings instead of downloading duplicates.
+- **💾 Reuse existing ComfyUI models** — recursively scan any folder to reuse existing weights: discovered paths are saved immediately and shared by **Download models**, **one-shot render**, and **serve**; zero-space hard links on the same drive, absolute paths on other drives with **no cross-drive copying**.
 - **🎬 Full MiniMax-H3 workflow suite** — complex `tela` flags become clear visual controls:
   - **Text-to-Image / Image-to-Image** (single PNG output, optional reference images)
   - **Reference-to-Video** (image, video and audio references, S1/S2 speakers)
@@ -47,7 +47,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 |:----------------- |:--------------------------- |:-------------------------------------- |:------------------------------------------------ |
 | Environment setup | Manual CLI & paths          | Python + dependencies + nodes          | **Zero-config portable ZIP**                     |
 | UI VRAM overhead  | `0 MB`                      | Browser GPU process (~500 MB – 1.5 GB) | **~0 MB (native Win32)**                         |
-| Model management  | Manual download & placement | Manual download & placement            | **Auto-download + dual mirrors + ComfyUI reuse** |
+| Model management  | Manual download & placement | Manual download & placement            | **Auto-download + dual mirrors + recursive scan / hard-link reuse** |
 | Ease of use       | Steep learning curve        | Complex node graphs                    | **Intuitive GUI + prompt wizard**                |
 | Portability       | Machine-dependent           | Install required                       | **Copy the folder and run**                      |
 
@@ -56,7 +56,7 @@ It is built as a **portable Windows app**: extract the ZIP and run it. No Python
 1. Download the latest portable archive from the [Releases page](https://github.com/yinguodaoyi/tela-easyui/releases) and extract it anywhere on Windows.
 2. Double-click `Tela-EasyUI.exe`.
 3. If prompted about missing models, click **Download models** (choose **Mainland China** only if you want ModelScope).
-4. *(Optional)* In **Settings**, link an existing ComfyUI models folder to reuse weights you already have.
+4. *(Optional)* In **Settings**, use **Recursive scan** to reuse existing model weights from any folder (paths saved immediately; same-drive hard links, cross-drive absolute paths with no copying — works in both one-shot and serve).
 5. Pick a workflow, optionally open **Prompt Wizard**, fill in media, then click **Start generation**.
 6. Outputs are saved to `outputs\` with auto-numbered filenames — no overwrite.
 
@@ -93,6 +93,12 @@ Tested on Windows 11 + RTX 3080 Ti (12 GB). The package bundles the required Mic
 
 Upstream sources, pinned revisions and SHA-256 checksums: `DEVELOPMENT_LOG.md`.
 
+### Cross-drive and multi-ComfyUI reuse
+
+- **One resolver everywhere:** **Download models** (`MissingAssets`), one-shot `render`, and `serve` share a single model resolver. Weights found by scan that pass the missing-model check are passed to the engine by explicit absolute path — on any drive, in any nested folder.
+- **Never copies weights across drives:** same-volume models get precision-matching hard links under `<WorkDir>\models`; cross-drive models live only as `ModelPaths` entries in `telah3-config.json` and are never copied or written into ComfyUI folders.
+- **Serve cross-drive lazy loading:** `serve` starts offline with `--start-free --offline` (ready in seconds, no eager VRAM preload, no online decoder auto-download) and bridges cross-drive checkpoints on the first request via lightweight NTFS junctions under `<WorkDir>\.serve_models`. Base sessions start with `--lora none` so the engine's `presets/default.txt` is not loaded accidentally.
+
 ## 📝 Notes
 
 - Output video FPS is normalized to 24 fps.
@@ -102,7 +108,7 @@ Upstream sources, pinned revisions and SHA-256 checksums: `DEVELOPMENT_LOG.md`.
 
 ## ❓ Troubleshooting
 
-- **Missing models** → use **Download models** in the app.
+- **Missing models** → if weights already exist on another drive or in an existing ComfyUI folder, run **Recursive scan** in Settings first; use **Download models** only for what is still missing. If the dialog says models are ready via absolute paths and `tela doctor` may report errors, that only means the standalone `tela doctor` CLI cannot see custom paths — GUI generation is unaffected.
 - **Slow/failed downloads** → switch Hugging Face / ModelScope in the download dialog; transfers resume.
 - **GPU/driver errors** → install a recent NVIDIA driver with CUDA 13 support.
 - **Black console window** → launch `Tela-EasyUI.exe` (the GUI subsystem build).
@@ -113,7 +119,7 @@ Upstream sources, pinned revisions and SHA-256 checksums: `DEVELOPMENT_LOG.md`.
 - Architecture and build notes: `go project/ARCHITECTURE.md`
 - Change history / model pins: `go project/DEVELOPMENT_LOG.md`
 - Release packaging: `go project/release.ps1`
-- GUI version: `0.1.5`; bundled engine: `sfumato tela 0.5.26 (abi v5)`
+- GUI version: `0.1.6`; bundled engine: `sfumato tela 0.6.3 (abi v5)` (`cu134`)
 
 ## 🙏 Acknowledgments
 

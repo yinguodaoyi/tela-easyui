@@ -5,7 +5,7 @@
 
 - 记录日期：2026-12-13，最后更新 2026-12-20
 - 程序：`D:\tela\Tela-EasyUI.exe`（版本 0.1.3，Go 1.23.3 + lxn/walk，windowsgui；构建源码 `D:\tela\tela-easyui\go project`）
-- 运行时：`sfumato tela 0.5.25 (abi v5)`（`D:\tela\bin\tela.exe --version`，2026-12-20 本地确认；0.5.22 是旧记录）；下载器：`aria2 1.37.0`（`D:\tela\bin\aria2c.exe`）
+- 运行时：`sfumato tela 0.6.3 (abi v5)`（`D:\tela\bin\tela.exe --version`，2026-12-30 本地确认，详见第 22 节；`0.5.25`/`0.5.26` 为历史记录）；下载器：`aria2 1.37.0`（`D:\tela\bin\aria2c.exe`）
 - 绿色版打包：`go project\release.ps1`（默认打包 `D:\tela\tela-easyui` -> `D:\tela\release\Tela-EasyUI-<version>-win64`）
 - 上游信息查询时间：2026-12-13（HuggingFace API + ModelScope API）；2026-12-16 仅确认本地 tela 引擎版本已更新为 0.5.22
 
@@ -863,3 +863,89 @@ ea41854 Phase 5.5: queue smart routing (serve/oneshot hybrid)
 - 版本定为 `0.1.5`：`go project/envcheck.go` 的 `appVersion`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md` 与 `go project/release.ps1` 默认版本同步更新。
 - `release.ps1` 新增 `-RuntimeRoot` 参数，运行时资源（含 `bin/tela.exe`、`bin/tela.dll`、CUDA/FFmpeg 运行库、`presets`、`assets`、`include`、`lib`、帮助 HTML）优先取自 `D:\tela`，避免误打包工作副本中的旧 `0.5.22` 引擎；同时把 `CHANGELOG.md` 与独立帮助 HTML 一并放入发布包 `docs\help\`。
 - 打包命令：`powershell -ExecutionPolicy Bypass -File "go project\release.ps1" -RuntimeRoot "D:\tela" -Version 0.1.5 -Zip`；产物 `D:\tela\release\Tela-EasyUI-0.1.5-win64.zip`，内置 `sfumato tela 0.5.26 (abi v5)`，不含模型权重、用户配置与渲染输出，解压即用。
+
+---
+
+## 22. 2026-12-30 v0.1.6 发布收尾：引擎升级 tela 0.6.3 修复 ledger gate 渲染失败
+
+### 22.1 故障定位（`D:\tela\error render task.txt`）
+- 现象：队列 `mode=ref2v` 连续失败，报错 `serve video job failed: ... cannot upgrade shared ledger gate`，失败环境引擎为 `tela 0.6.1`。
+- 上游根因：tela `0.6.1` 的 serve `GateGuard` 在同线程持有共享 ledger 门闩时请求独占升级（`native/src/core/admission.cpp`）。上游 issue `#562`/`#567`/`#586`/`#591` 已确认；PR `#595` 在 `v0.6.2` 修复，并包含于 `v0.6.3`（commit `2fad9cd`，2026-12-30 发布）。一次性 `tela render`（one-shot）不受该 serve 缺陷影响。
+- 本机驱动 `610.88`（CUDA UMD `13.3`），符合上游 `cu134` 包要求（驱动 CUDA 13.0+ / R580+；`install.ps1` 在驱动主版本 >=13 时同样选 `cu134`）。本机 `D:\tela\bin` 原本已带 `cublasLt64_13.dll`/`cudart64_13.dll`。
+
+### 22.2 引擎升级与备份
+- 官方包：`https://github.com/sfumato-ai/tela/releases/download/v0.6.3/tela-windows-x86_64-cu134.zip`（486,208,847 B）。
+- SHA256：`c66bb825d6725f7fbb15f4c2f16b22d0a1adbc18f2d5c96681eafb74e1dc0f89`（与官方 `SHA256SUMS.txt` 一致）。
+- 安装方式：先把 `D:\tela` 中被覆盖的旧 `0.6.1` 文件完整备份到 `D:\tela\backups\runtime-0.6.1-20261230-115602`，再解压覆盖（未写 `D:\Comfy-Desktop\ComfyUI-Shared`）。升级后 `D:\tela\bin\tela.exe --version` 输出 `sfumato tela 0.6.3 (abi v5)`（`abi v5` 与 GUI 兼容，`engine.h`/`recipes.json` 对比无破坏性变更）。
+
+### 22.3 GUI 与路由兜底（`go project`）
+- 队列路由 `internal/engine/router/router.go` 新增 `cannot upgrade shared ledger gate` 专项兜底：
+  - `Submit` 同步报错或 `Wait` 异步报错（serve 视频任务主要在 `Wait` 才返回该错误）均识别；
+  - 先 `closeServeLocked` 关闭并等待 serve 进程退出以释放显存，再用 `Oneshot` 后端以原 `spec`（`spec.Plan` 由 `buildQueueSpec` 完整生成）重跑当前任务；
+  - 当前 `Router` 实例后续任务直接走 one-shot，不再反复重启坏掉的 serve；新一次队列运行会新建 `Router` 并重新尝试 serve（用户升级引擎后自动恢复 serve）；
+  - `ctx` 已取消或 router 已关闭时不触发重跑；释放 `r.mu` 后再执行 one-shot，避免阻塞 UI 状态查询。附 `router_test.go` 单元测试覆盖上述分支；
+  - **惰性补齐 one-shot Plan**：路由到 serve 的队列任务 `spec.Plan` 只有 `OutPath`/`Mode`（`Exe`/`Args` 为空），直接交给 `oneshot.Backend.Submit` 会报 `empty execution plan`。因此 `router.Options` 新增 `BuildOneshotPlan` 回调（生产接线为 `App.buildOneshotPlanFromRequest`，由 `engine.Request` 重建完整 `buildPlan` 命令行，保留 refs/LoRA 调度/音频参数），仅在真正需要 one-shot 兜底且 `Plan.Exe` 为空时才调用。
+- 同步修复 `release.ps1`：`README.md`/`README.zh-CN.md` 优先取仓库根目录 `$Root`（此前误取 `go project\` 下的 `0.1.4` 旧副本），并同步 `go project\README*.md` 副本。
+
+### 22.4 本地约束
+- 仅本地提交、不 push；`开发规范.md` 保持忽略/不提交；不写 `D:\Comfy-Desktop\ComfyUI-Shared`。
+- 本机 GPU 为 `RTX 3080 Ti 12GB`，渲染 smoke 需避开本机常驻推理服务占显存时段，串行低负载执行。
+
+### 22.5 实测验证（2026-12-30，RTX 3080 Ti 12GB，tela 0.6.3）
+- 静态与单元测试：`gofmt`（本次改动文件）、`go vet ./...`、`go test ./... -count=1` 全部通过（含路由 Submit/Wait 兜底、取消不触发重跑、惰性 `BuildOneshotPlan` 及 `buildOneshotPlanFromRequest` 保留 refs/LoRA 调度的单测）。
+- 真实 GPU 串行 smoke：用户手动退出 Magnitude 释放显存（空闲约 11 GB）后单独执行
+  `TELA_SMOKE_QUEUE_REF2V=1 go test -run TestSmokeQueueRef2VServe -count=1 -v -timeout 30m .`
+  - 模型只读来自 `D:\tela\models`（含 int4 文本编码器与 `minimax_h3_ref2v_turbo_4step` LoRA），未读写 `D:\Comfy-Desktop\ComfyUI-Shared`；参考图 `D:\tela\outputs\_agent_smoke_first.png`（`<Picture 1>` 提示词、`640x384`、22 帧、`audio=none`），完整走生产同款 `queue -> router(ServeForSession/Oneshot/BuildOneshotPlan) -> serve` 链路。
+  - 结果：连续 2 个 `mode=ref2v` 任务均 `succeeded`（`_agent_smoke_queue_ref2v_1.mp4` 78,556 B、`_agent_smoke_queue_ref2v_2.mp4` 72,997 B），总耗时 643.36 s（含权重加载）；日志无 `cannot upgrade shared ledger gate`、未发生 one-shot 兜底，且仅启动 1 次 serve 会话（复用正常）。
+- 打包：`powershell -ExecutionPolicy Bypass -File "go project\release.ps1" -RuntimeRoot "D:\tela" -Version 0.1.6 -Zip` → `D:\tela\release\Tela-EasyUI-0.1.6-win64.zip`（内置 `sfumato tela 0.6.3 (abi v5)`，不含权重/用户配置/渲染输出）。
+
+---
+
+## 23. 2026-12-30 跨盘/多 ComfyUI 模型复用全链路统一（扫描 = 下载检查 = render = serve）
+
+### 23.1 背景与问题
+- 本机存在多个 ComfyUI 安装与跨盘权重（例如权重在 `D:\tela\models`，GUI 工作目录或 ComfyUI 模型目录在 C 盘或其他盘，目录嵌套杂乱、同名/不同精度文件混杂）。
+- v0.1.6 初版递归扫描只把同盘文件硬链接到 `<WorkDir>/models`；跨盘只把路径记到 `ModelPaths`，但：
+  1. `buildPlan`（one-shot）与 `serve` 仍主要靠 `--models <dir>` 让引擎自行按固定子目录找组件，跨盘/非标准子目录下的文本编码器、VAE、LoRA 等会找不到或找错同名文件；
+  2. serve 启动参数里没有 `--audio-vae` 时 `/v1/models` 的 `capabilities` 不含音频能力，导致带音频链路异常；
+  3. `LoraFile == ""` 时未传 `--lora` 会加载 `D:\tela\presets\default.txt` 预设 LoRA，污染基础模型会话；
+  4. serve 未加 `--offline` 时可能联网尝试拉取 `taeh3_decoder` 等缓存；扫描结果在未点“保存”直接关设置窗口时可能丢失。
+
+### 23.2 单一确定性模型解析器与扫描落盘
+- 新增 `internal/core/model_resolve.go`（`internal/core` 保持无 Walk 依赖）：
+  - `FindModelFile` / 组件解析：在 `Settings.ModelPaths`（key 为规范模型标识/文件名，含目录与具体文件两种形式兼容）、`<WorkDir>/models` 各子目录、`ComfyModelsDir` 及标准 ComfyUI 子目录（`diffusion_models`/`unet`/`text_encoders`/`clip`/`vae`/`loras` 等）中查找；
+  - 精度感知排序：读取 safetensors 头（小文件头部读取，不加载权重）识别 dtype（如 INT4/AWQ/NVFP4、INT8 convrot、BF16/FP16），按请求精度排序，深度浅、字典序稳定者优先，避免选到同名 FP16 大文件或错误量化版本；
+  - `BuildComponentArgs` 生成显式绝对路径参数：`--checkpoint`、`--text-encoder`、`--video-vae`（编码）、`--video-vae-decode`（解码）、`--audio-vae`（`NeedAudio` 或 serve 强制需要时）、可选 `--image-vae`、`--tokenizer`（`FindTokenizerDir` 查找含 `vocab.json`+`merges.txt` 的分词器目录）、`--quant`（`dit=bf16|int8|w4a4|w4a8|nvfp4|nvfp4a8`、`vae-video-enc=int8|fp16`、`vae-video-dec=int8|int8:bf16|int4|fp16`；规范 int8 DiT + int8 VAE 不额外输出 `--quant`；INT4 或 `.q_weight` checkpoint 输出 `dit=w4a8`）；
+  - `ComponentFingerprint` 输出组件解析结果指纹供路由会话签名使用。
+- `internal/core/models.go`：`ModelPresent`、`MissingAssets`、`ModelDoctorVisible`、`DoctorUnrecognizedAssets` 统一走该解析器。凡 `MissingAssets` 判定不缺失的模型，render 与 serve 都能解析出同一绝对路径（不变量）。仅当组件无法通过 `ModelDoctorVisible` 的标准根目录/硬链接被 `tela doctor` 看到、但绝对路径可解析时，`DoctorUnrecognizedAssets` 非空，`downloader.go` 显示双语非阻塞提示（不影响直接生成）。
+- `internal/core/model_scan.go`：`ScanModelRoots` 递归扫描（跳过 reparse point/符号链接目录防止 junction 循环、跳过 cache 等无关目录，严格按 H3 文件名/精度识别，排除 RelayVSR/SeedVR2 等非 H3 同名干扰）；`MergeModelPaths` 去重合并并剔除已不存在的旧路径；`LinkDiscoveredModels` 只对同卷且精度匹配的模型在 `<WorkDir>/models` 对应子目录下 `os.Link` 硬链接，跨卷或失败绝不回退复制、绝不写 `ComfyUI-Shared` 或被扫描目录。
+- `settings_dialog.go`：扫描完成立即 `MergeModelPaths` + `saveConfig(a.cfgPath, a.cfg)` 持久化 `ModelPaths`（无需等用户点保存）；`closed` 原子标志防止对话框关闭后回调访问已释放控件。
+
+### 23.3 one-shot 与 serve 参数、路由会话隔离
+- `run.go` `buildPlan`：追加 `--offline`，checkpoint 与 LoRA 使用解析后的绝对路径，组件参数由 `core.BuildComponentArgs` 统一给出（音频按 `NeedAudio` 决定）。
+- `internal/engine/serve/backend_local.go`：
+  - `buildServeExtraArgs` 固定传 `--start-free --offline` 与 `NeedAudio: true` 的全套显式组件参数（保证 `/v1/models` capabilities 含音频所需组件，且不预加载权重、不联网下载）；
+  - `serveLoraArgs`：基础模型 `LoraFile == ""` 时传 `--lora none` 抑制 `presets/default.txt`；有 LoRA 时传解析后的 `--lora <abs>:<weight>`、`--spark on`、`--sampler`、`--cfg 1.0`、`--shift` 及 `--knots` 或 `--steps <LoraSteps>`（one-shot `lora.go` 保留原 `--steps` 调度）；
+  - `resolveServeModelPath` 解析绝对 checkpoint 路径，`checkpointModelID` 返回裸文件名作为 HTTP multipart `model`（实测 tela serve 对绝对路径 `model` 返回 400 `'model' must be a bare checkpoint name...`，对不在 `/v1/models` 中的名字返回 404）；
+  - `LocalBackend.Start` 计算 serve 专用 `--models` 视图目录并通过 `core.SetEnv` 同步 `TELA_MODELS`；`SessionKey` 保持裸 checkpoint 名用于 catalog 匹配，`ComponentSig` 变化时 router 自动关闭旧 serve 并以新组件参数重启。
+- 新增 `internal/engine/serve/models_view.go`（纯标准库实现）：
+  - 探针发现：`tela serve --start-free` 首个任务会忽略 `--checkpoint` 目录与 `ModelPaths`，只在 `<--models>/diffusion_models/<裸 model 名>`（`[explicit]`）解析主 checkpoint（其余组件按 `--text-encoder`/`--video-vae` 等显式 `[path]` 参数加载），且 `/v1/models` 列出 `<--models>/diffusion_models` 下全部 checkpoint（`data[0]` 不一定是当前模型）。
+  - `serveModelsDirForCheckpoint`：若 `<preferredModelsDir>/diffusion_models/<base>` 与解析出的 checkpoint `os.SameFile` 相同，直接复用 `preferredModelsDir`；否则在 `<WorkDir>/.serve_models/<sha256(lower(dir))[:16]>/` 下创建指向 `filepath.Dir(checkpoint)` 的 `diffusion_models` NTFS 目录联接（junction）作为 `--models` 视图。创建 junction 使用纯 Go `syscall` `CreateFile` + `DeviceIoControl(FSCTL_SET_REPARSE_POINT)`（无需 `cmd.exe`、无需管理员、跨盘、零字节复制；不支持 reparse 的环境回退 `os.Symlink`）。
+  - 同名 decoy 防护：即使 `<WorkDir>/models/diffusion_models` 下已有同名旧文件或硬链接，只要与目标 checkpoint 不是同一文件（`!os.SameFile`），就走独立 hash 的 junction 视图指向目标 checkpoint 所在真实目录，保证 serve 懒加载的就是扫描选定的那份权重。
+  - 清理安全：绝不 `os.RemoveAll` junction；需要替换时只对链接本身 `os.Remove`（不会删除目标目录内容），从不修改 ComfyUI 目录。
+
+### 23.4 验证结果
+- 静态检查与单元测试：`gofmt`、`go vet ./...`、`go test -count=1 ./...` 全部通过。新增/更新测试：
+  - `internal/core/model_resolve_test.go`：精度排序、safetensors 头识别、quant 规则、`BuildComponentArgs`、tokenizer 查找；
+  - `internal/core/model_scan_test.go`（更新）：扫描精度过滤、跳过 symlink/junction、`MergeModelPaths` 去重清理；
+  - `plan_components_test.go`：`buildPlan` 跨盘绝对路径组件、`NeedAudio`、`--offline`、立即 `saveConfig` 后重读配置 `MissingAssets` 为空且各主模式 plan 可解析；
+  - `internal/engine/serve/serve_components_test.go`、`backend_local_test.go`（更新）：`BuildServeExtraArgs`（`--start-free --offline`、显式 `--audio-vae`、`--tokenizer`）、`serveLoraArgs`（`--lora none` 与 LoRA 调度参数）、`checkpointModelID`；
+  - `internal/engine/serve/models_view_test.go`：junction 创建/复用/同名 decoy 隔离/C 盘视图指向 D 盘真实目录跨盘只读验证、安全 `os.Remove` 不删除源文件；
+  - `internal/engine/router/router_test.go`（更新）：`ComponentSig` 变化触发 serve 重建、ledger gate 回退保持正常。
+- 跨盘隔离真实 GPU smoke（`TELA_SMOKE_XDRIVE=1`，RTX 3080 Ti 12GB，tela 0.6.3，总耗时 865.21 s，通过后临时测试文件已删除）：
+  - 环境：C 盘临时目录作为 `WorkDir`，C 盘空目录作为 `ComfyModelsDir`，本地 `models/` 为空；全部真实权重只在 `D:\tela\models`（INT8 Ref2VA/FL2VA、int4/nvfp4 TE、int8 视频 VAE、fp32 音频 VAE、turbo LoRA），分词器在 `D:\tela\assets\qwen2-tokenizer`，通过 `ModelPaths` 跨盘引用。
+  - 检查：`MissingAssets` 为空，所有必需组件 `ModelPresent` 为 true。
+  - serve：`--start-free --offline` 2 秒 ready，`vram_loaded:false`（空闲显存约 9736 MiB 未下降，确认未预加载权重）；`/v1/models` 含裸 `ref2va` 模型 id；junction `--models` 视图下首个懒加载任务成功读取 D 盘 checkpoint 并输出 `.mp4`（8520 B）；`b.Close()` 后进程退出、显存释放；剩余空闲显存约 9986 MiB。
+  - one-shot：`--offline` 日志确认全部 7 个组件均以 `[path]` 从 D 盘绝对路径加载，成功输出 `.mp4`（9183 B）。
+  - 收尾：无残留 `tela` 进程，smoke 后空闲显存约 10058 MiB；C 盘临时 `models` 目录仍为空（无跨盘复制）、D 盘权重只读未改动；探针临时脚本与 `%TEMP%\tela_serve_*` 临时目录已清理。
+- 本地约束保持：仅本地 Git 提交、不 push；不提交 `开发规范.md`；不覆盖 `D:\tela\Tela-EasyUI.exe`（0.1.5）与 `D:\tela\telah3-config.json`。

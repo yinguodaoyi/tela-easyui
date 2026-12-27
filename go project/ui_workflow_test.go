@@ -43,6 +43,10 @@ func uiWorkflowSettings(t *testing.T) core.Settings {
 	}
 	uiWriteFile(t, root, filepath.Join("models", "diffusion_models", relayVSRX2))
 	uiWriteFile(t, root, filepath.Join("models", "vae", relayVAEX2))
+	uiWriteFile(t, root, filepath.Join("models", "text_encoders", core.Int4Encoder))
+	uiWriteFile(t, root, filepath.Join("models", "vae", core.VideoVAE))
+	uiWriteFile(t, root, filepath.Join("models", "vae", core.AudioVAE))
+	uiWriteFile(t, root, filepath.Join("assets", "qwen2-tokenizer", "vocab.json"))
 
 	s := core.DefaultSettings()
 	s.WorkDir = root
@@ -300,11 +304,43 @@ func TestQueueRebuildImageWithLoraFallsBack(t *testing.T) {
 	if router.Route(spec.Request.Kind, spec.Request).UseServe {
 		t.Fatal("image+LoRA is not proven via serve and must stay one-shot")
 	}
-	if !hasPlanArg(spec.Plan.Args, "--lora", lora8Step+":1.0") {
+	if !hasPlanLoraArg(spec.Plan.Args, lora8Step) {
 		t.Fatalf("lora missing from one-shot fallback plan: %s", spec.Plan.Display)
 	}
 	if len(spec.Plan.Args) == 0 {
 		t.Fatal("fallback task must carry a full render plan")
+	}
+}
+
+func TestQueueServeSpecBuildsOneshotFallbackPlanOnDemand(t *testing.T) {
+	a, s := uiWorkflowApp(t)
+	ref := uiWriteFile(t, s.WorkDir, filepath.Join("refs", "person.png"))
+	task := uiWorkflowTask(modeRef, s, "serve-ledger-fallback")
+	task.Prompt = "<S1> is the subject in <Picture 1>."
+	task.Params.RefLora = lora4Step
+	task.Inputs.Images = []string{ref}
+
+	spec, err := a.buildQueueSpec(task)
+	if err != nil {
+		t.Fatalf("buildQueueSpec: %v", err)
+	}
+	if !router.Route(spec.Request.Kind, spec.Request).UseServe || len(spec.Plan.Args) != 0 {
+		t.Fatalf("expected serve-routed spec with bare Plan: %+v", spec.Plan)
+	}
+
+	// Only when the router needs one-shot fallback is the full render plan built.
+	plan, err := a.buildOneshotPlanFromRequest(spec)
+	if err != nil {
+		t.Fatalf("buildOneshotPlanFromRequest: %v", err)
+	}
+	if plan.Exe == "" || len(plan.Args) == 0 || plan.Args[0] != "render" {
+		t.Fatalf("incomplete fallback plan: %+v", plan)
+	}
+	if plan.OutPath != spec.Plan.OutPath {
+		t.Fatalf("OutPath=%q want %q", plan.OutPath, spec.Plan.OutPath)
+	}
+	if !hasPlanArg(plan.Args, "--ref", ref) || !hasPlanLoraArg(plan.Args, lora4Step) || !hasPlanArg(plan.Args, "--shift", "12/3") {
+		t.Fatalf("fallback plan lost refs/lora schedule: %s", plan.Display)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"telah3/internal/core"
 	"telah3/internal/engine"
 )
 
@@ -24,6 +25,16 @@ const (
 	CheckpointFL2VA = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
 	CheckpointRef2V = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 )
+
+// ledgerGateErrMarker is tela 0.6.1's serve GateGuard failure
+// (sfumato-ai/tela #562/#567/#586/#591, fixed upstream in v0.6.2 via PR #595).
+// On affected 0.6.1 runtimes image/video refs (and on tight host RAM any video
+// job) fail with it; one-shot renders are not affected.
+const ledgerGateErrMarker = "cannot upgrade shared ledger gate"
+
+func isLedgerGateError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), ledgerGateErrMarker)
+}
 
 // SessionKind distinguishes serve sessions by the generation type they load.
 type SessionKind string
@@ -45,18 +56,27 @@ type SessionKey struct {
 	LoraShift   string
 	LoraKnots   string
 	LoraSteps   int
+	// ComponentSig fingerprints resolved TE/VAE/tokenizer/ModelPaths so a new
+	// scan or settings path change restarts serve with fresh component weights.
+	ComponentSig string
 }
 
 func (k SessionKey) String() string {
 	base := fmt.Sprintf("%s/%s", k.Kind, k.Checkpoint)
+	var out string
 	if strings.TrimSpace(k.LoraFile) == "" {
-		return base
+		out = base
+	} else {
+		schedule := k.LoraKnots
+		if schedule == "" && k.LoraSteps > 0 {
+			schedule = fmt.Sprintf("steps=%d", k.LoraSteps)
+		}
+		out = fmt.Sprintf("%s+%s:%s:%s", base, k.LoraFile, k.LoraWeight, schedule)
 	}
-	schedule := k.LoraKnots
-	if schedule == "" && k.LoraSteps > 0 {
-		schedule = fmt.Sprintf("steps=%d", k.LoraSteps)
+	if k.ComponentSig != "" {
+		out += "+sig=" + k.ComponentSig
 	}
-	return fmt.Sprintf("%s+%s:%s:%s", base, k.LoraFile, k.LoraWeight, schedule)
+	return out
 }
 
 // Decision is the routing result for one task.
@@ -196,17 +216,26 @@ type Options struct {
 	Serve           ServeFactory
 	ServeForSession func(SessionKey) (engine.Backend, error)
 	Oneshot         OneshotFactory
-	OnLog           func(string)
+	// BuildOneshotPlan lazily fills spec.Plan (exe/args/prompt file) when a task
+	// that was routed to serve must fall back to one-shot after Submit/Wait.
+	// Queue specs for serve-routed tasks only carry Plan.OutPath, so without this
+	// hook one-shot retry would fail with "empty execution plan".
+	BuildOneshotPlan func(spec engine.JobSpec) (core.RenderPlan, error)
+	// ComponentSig returns the current resolved component fingerprint; when it
+	// changes between submits, the active serve session is restarted.
+	ComponentSig func() string
+	OnLog        func(string)
 }
 
 // Router routes each Submit to a serve session or the one-shot backend.
 type Router struct {
-	mu       sync.Mutex
-	opt      Options
-	serve    engine.Backend // current serve session (nil = none running)
-	key      SessionKey     // key of the current serve session
-	closed   bool
-	sessions int // total serve sessions started (diagnostics)
+	mu           sync.Mutex
+	opt          Options
+	serve        engine.Backend // current serve session (nil = none running)
+	key          SessionKey     // key of the current serve session
+	closed       bool
+	ledgerBroken bool // serve hit the tela 0.6.1 ledger gate bug; use one-shot for this session
+	sessions     int  // total serve sessions started (diagnostics)
 }
 
 func New(opt Options) *Router {
@@ -280,23 +309,151 @@ func (r *Router) Submit(ctx context.Context, spec engine.JobSpec) (engine.Job, e
 		return nil, fmt.Errorf("router is closed")
 	}
 	d := Route(spec.Request.Kind, spec.Request)
-	if d.UseServe {
+	if d.UseServe && r.opt.ComponentSig != nil {
+		d.Key.ComponentSig = r.opt.ComponentSig()
+	}
+	if d.UseServe && !r.ledgerBroken {
 		b, err := r.ensureServe(ctx, d.Key)
 		if err != nil {
 			return nil, err
 		}
-		return b.Submit(ctx, spec)
+		job, err := b.Submit(ctx, spec)
+		if err != nil {
+			if isLedgerGateError(err) && ctx.Err() == nil && r.opt.Oneshot != nil {
+				r.ledgerBroken = true
+				r.logf("router: serve submit reported %q (tela 0.6.1 bug, fixed in >=0.6.2); falling back to one-shot for this session", ledgerGateErrMarker)
+				fb, fbErr := r.submitOneshotLocked(ctx, spec, "serve ledger gate failure")
+				if fbErr != nil {
+					return nil, fmt.Errorf("%w (oneshot fallback failed: %v)", err, fbErr)
+				}
+				return fb, nil
+			}
+			return nil, err
+		}
+		return &serveJob{r: r, cur: job, spec: spec}, nil
 	}
 	// Oneshot fallback: stop serve first so it does not compete for VRAM.
+	if d.UseServe && r.ledgerBroken {
+		d.Reason = "tela serve ledger gate unavailable earlier in this session (tela 0.6.1 runtime bug; upgrade engine to >=0.6.2); using one-shot"
+	}
 	r.logf("router: oneshot fallback (%s)", d.Reason)
+	return r.submitOneshotLocked(ctx, spec, d.Reason)
+}
+
+// completeOneshotSpec returns spec with a runnable one-shot Plan, calling the
+// configured lazy plan builder when the task originally routed to serve.
+func (r *Router) completeOneshotSpec(spec engine.JobSpec) (engine.JobSpec, error) {
+	if strings.TrimSpace(spec.Plan.Exe) != "" {
+		return spec, nil
+	}
+	if r.opt.BuildOneshotPlan == nil {
+		return spec, fmt.Errorf("one-shot plan is empty and router BuildOneshotPlan is not configured")
+	}
+	plan, err := r.opt.BuildOneshotPlan(spec)
+	if err != nil {
+		return spec, fmt.Errorf("build one-shot fallback plan: %w", err)
+	}
+	if strings.TrimSpace(plan.OutPath) == "" {
+		plan.OutPath = spec.Plan.OutPath
+	}
+	spec.Plan = plan
+	return spec, nil
+}
+
+// submitOneshotLocked stops any serve session and submits to one-shot. The
+// caller must hold r.mu. One-shot jobs manage their own process lifetime via
+// the job context / Cancel, so r.mu need not be held during Wait.
+func (r *Router) submitOneshotLocked(ctx context.Context, spec engine.JobSpec, reason string) (engine.Job, error) {
 	if r.serve != nil {
-		r.closeServeLocked("oneshot task: " + d.Reason)
+		r.closeServeLocked("oneshot task: " + reason)
 	}
 	if r.opt.Oneshot == nil {
 		return nil, fmt.Errorf("router oneshot factory is not configured")
 	}
+	osSpec, err := r.completeOneshotSpec(spec)
+	if err != nil {
+		return nil, err
+	}
 	b := r.opt.Oneshot()
-	return b.Submit(ctx, spec)
+	return b.Submit(ctx, osSpec)
+}
+
+// serveJob wraps a serve job so the tela 0.6.1 ledger-gate failure (which for
+// video jobs only surfaces asynchronously in Wait) transparently retries the
+// same task via one-shot and stops further serve attempts on that runtime.
+type serveJob struct {
+	r    *Router
+	spec engine.JobSpec
+
+	mu  sync.Mutex
+	cur engine.Job
+}
+
+func (j *serveJob) ID() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.cur.ID()
+}
+
+func (j *serveJob) Cancel() error {
+	j.mu.Lock()
+	cur := j.cur
+	j.mu.Unlock()
+	return cur.Cancel()
+}
+
+func (j *serveJob) Wait(ctx context.Context) (engine.Result, error) {
+	j.mu.Lock()
+	cur := j.cur
+	j.mu.Unlock()
+	res, err := cur.Wait(ctx)
+	if err == nil || ctx.Err() != nil || !isLedgerGateError(err) {
+		return res, err
+	}
+	// Serialize router state changes under r.mu, but release r.mu BEFORE
+	// running/waiting on the one-shot process: UI status queries also take r.mu
+	// and must not block for the duration of a render.
+	j.r.mu.Lock()
+	if j.r.closed || ctx.Err() != nil || j.r.opt.Oneshot == nil {
+		j.r.mu.Unlock()
+		return res, err
+	}
+	j.r.ledgerBroken = true
+	j.r.logf("router: serve job failed with %q (tela 0.6.1 bug, fixed in >=0.6.2); retrying via one-shot and using one-shot for the rest of this session", ledgerGateErrMarker)
+	j.r.closeServeLocked("ledger gate failure: " + ledgerGateErrMarker)
+	var planBuilder func(engine.JobSpec) (core.RenderPlan, error)
+	if j.r.opt.BuildOneshotPlan != nil {
+		planBuilder = j.r.opt.BuildOneshotPlan
+	}
+	j.r.mu.Unlock()
+	if ctx.Err() != nil {
+		return res, err
+	}
+	osSpec := j.spec
+	if strings.TrimSpace(osSpec.Plan.Exe) == "" {
+		if planBuilder == nil {
+			return res, fmt.Errorf("oneshot fallback after serve ledger gate failure failed: one-shot plan is empty and BuildOneshotPlan is not configured (original error: %v)", err)
+		}
+		plan, pErr := planBuilder(osSpec)
+		if pErr != nil {
+			return res, fmt.Errorf("oneshot fallback after serve ledger gate failure failed: build plan: %w (original error: %v)", pErr, err)
+		}
+		if strings.TrimSpace(plan.OutPath) == "" {
+			plan.OutPath = osSpec.Plan.OutPath
+		}
+		osSpec.Plan = plan
+	}
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	next, subErr := j.r.opt.Oneshot().Submit(ctx, osSpec)
+	if subErr != nil {
+		return res, fmt.Errorf("oneshot fallback after serve ledger gate failure failed: %w (original error: %v)", subErr, err)
+	}
+	j.mu.Lock()
+	j.cur = next
+	j.mu.Unlock()
+	return next.Wait(ctx)
 }
 
 func (r *Router) Close() error {

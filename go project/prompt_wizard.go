@@ -59,9 +59,8 @@ func (a *App) showPromptWizard(owner walk.Form, te *walk.TextEdit, kind promptWi
 	w := &promptWizard{dlg: dlg, te: te, kind: kind}
 	w.stepLb = newDarkText(dlg, "")
 	w.title = newDarkText(dlg, "")
-	if f, err := walk.NewFont(preferredUIFontFamily(), 11, walk.FontBold); err == nil {
+	if f := uiFont(11, walk.FontBold); f != nil {
 		w.title.SetFont(f)
-		dlg.AddDisposable(f)
 	}
 	w.desc = newDarkText(dlg, "")
 	w.hint = newDarkText(dlg, "")

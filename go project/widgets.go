@@ -36,6 +36,7 @@ func newGroup(parent walk.Container, title string) (*walk.GroupBox, *walk.BoxLay
 func newText(parent walk.Container, text string) *walk.Label {
 	lbl, _ := walk.NewLabel(parent)
 	_ = lbl.SetText(text)
+	_ = lbl.SetEllipsisMode(walk.EllipsisEnd)
 	return lbl
 }
 
@@ -65,6 +66,9 @@ func applyDarkForm(form walk.Form) {
 		form.SetBackground(brush)
 		form.AddDisposable(brush)
 	}
+	if f := uiFont(9, 0); f != nil {
+		form.SetFont(f)
+	}
 }
 
 func newDarkGroup(parent walk.Container, title string) (*walk.GroupBox, *walk.BoxLayout) {
@@ -76,11 +80,8 @@ func newDarkGroup(parent walk.Container, title string) (*walk.GroupBox, *walk.Bo
 		}
 	}
 	label := newDarkText(gb, title)
-	if f, err := walk.NewFont(preferredUIFontFamily(), 9, walk.FontBold); err == nil {
+	if f := uiFont(9, walk.FontBold); f != nil {
 		label.SetFont(f)
-		if form := parent.Form(); form != nil {
-			form.AddDisposable(f)
-		}
 	}
 	return gb, layout
 }
@@ -122,11 +123,7 @@ func newMultiText(parent walk.Container, minHeight int) *walk.TextEdit {
 }
 
 func newMonoFont() *walk.Font {
-	f, err := walk.NewFont("Consolas", 9, 0)
-	if err != nil {
-		return nil
-	}
-	return f
+	return uiMonoFont()
 }
 
 // browseInto opens the matching file picker and writes the result into edit.
@@ -183,20 +180,11 @@ func kindLabel(kind string) string {
 	return L("文件", "file")
 }
 
-// browseDir opens the folder picker owned by owner.
+// browseDir opens the global folder picker (whole PC) owned by owner.
 func browseDir(owner walk.Form, edit *walk.LineEdit) {
-	dlg := &walk.FileDialog{}
-	dlg.Title = L("选择文件夹", "Choose folder")
-	if cur := strings.TrimSpace(edit.Text()); cur != "" {
-		dlg.InitialDirPath = cur
-	}
-	accepted, err := dlg.ShowBrowseFolder(owner)
-	if err != nil {
-		walk.MsgBox(owner, L("选择文件夹失败", "Folder picker failed"), err.Error(), walk.MsgBoxIconError)
-		return
-	}
-	if accepted && dlg.FilePath != "" {
-		_ = edit.SetText(dlg.FilePath)
+	cur := strings.TrimSpace(edit.Text())
+	if p := browseGlobalFolder(owner, L("选择文件夹", "Choose folder"), cur); p != "" {
+		_ = edit.SetText(p)
 	}
 }
 

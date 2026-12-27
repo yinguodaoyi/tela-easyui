@@ -81,7 +81,7 @@ func TestSmokeUIPlanGenerateSpeech(t *testing.T) {
 	if !hasPlanArg(plan.Args, "--audio", core.AudioModeGenerate) {
 		t.Fatalf("audio mode not propagated: %s", plan.Display)
 	}
-	if !hasPlanArg(plan.Args, "--lora", lora4Step+":1.0") {
+	if !hasPlanLoraArg(plan.Args, lora4Step) {
 		t.Fatalf("lora not propagated: %s", plan.Display)
 	}
 
@@ -447,6 +447,25 @@ func runOneshotSmoke(t *testing.T, settings core.Settings, plan core.RenderPlan,
 func hasPlanArg(args []string, key, value string) bool {
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == key && strings.HasPrefix(args[i+1], value) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPlanLoraArg matches either a canonical LoRA filename or a resolved
+// absolute path (with optional :weight suffix) passed to --lora.
+func hasPlanLoraArg(args []string, name string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "--lora" {
+			continue
+		}
+		v := args[i+1]
+		// Strip only a trailing :weight suffix, never the drive letter colon.
+		if idx := strings.LastIndex(v, ":"); idx > 1 {
+			v = v[:idx]
+		}
+		if filepath.Base(v) == name {
 			return true
 		}
 	}

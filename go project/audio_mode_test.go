@@ -31,8 +31,15 @@ func TestBuildPlanAudioModes(t *testing.T) {
 	_ = writeFile(binDir+`\tela.exe`, "fake")
 	_ = mkdirAll(dir + `\outputs`)
 	_ = mkdirAll(dir + `\models\diffusion_models`)
+	_ = mkdirAll(dir + `\models\text_encoders`)
+	_ = mkdirAll(dir + `\models\vae`)
+	_ = mkdirAll(dir + `\assets\qwen2-tokenizer`)
 	_ = writeFile(dir+`\models\diffusion_models\minimax_h3_fl2va_pruned_int8_convrot.safetensors`, "fake")
 	_ = writeFile(dir+`\models\diffusion_models\minimax_h3_ref2va_pruned_int8_convrot.safetensors`, "fake")
+	_ = writeFile(dir+`\models\text_encoders\qwen3vl_32b_minimax_h3_int4.safetensors`, "fake")
+	_ = writeFile(dir+`\models\vae\minimax_h3_video_vae_int8_convrot.safetensors`, "fake")
+	_ = writeFile(dir+`\models\vae\minimax_h3_audio_vae_fp32.safetensors`, "fake")
+	_ = writeFile(dir+`\assets\qwen2-tokenizer\vocab.json`, "{}")
 
 	s := Settings{WorkDir: dir, OutputDir: dir + `\outputs`, ComfyModelsDir: dir + `\models`}
 

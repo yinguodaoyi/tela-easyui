@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -89,6 +88,18 @@ func UpscaleModelCatalog(selected string) []ModelAsset {
 }
 
 func MissingAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest bool) []ModelAsset {
+	return missingAssetsBy(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, includeSelfTest, false)
+}
+
+// DoctorUnrecognizedAssets returns required assets that are usable for generation
+// (resolved via absolute/discovered paths) but not visible to tela doctor through
+// normal model roots. This happens for cross-volume discovered models when a hard
+// link could not be created.
+func DoctorUnrecognizedAssets(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest bool) []ModelAsset {
+	return missingAssetsBy(s, china, includeLoras, includeUpscalers, upscaleMode, upscaleOnly, includeSelfTest, true)
+}
+
+func missingAssetsBy(s Settings, china, includeLoras, includeUpscalers bool, upscaleMode string, upscaleOnly, includeSelfTest, doctorUnrecognized bool) []ModelAsset {
 	var assets []ModelAsset
 	if !upscaleOnly {
 		assets = ModelCatalog(china)
@@ -101,13 +112,22 @@ func MissingAssets(s Settings, china, includeLoras, includeUpscalers bool, upsca
 		if m.Upscaler && !includeUpscalers || m.Optional && !includeLoras {
 			continue
 		}
-		if !ModelPresent(s, m) {
+		present := ModelPresent(s, m)
+		if doctorUnrecognized {
+			if present && !ModelDoctorVisible(s, m) {
+				out = append(out, m)
+			}
+			continue
+		}
+		if !present {
 			out = append(out, m)
 		}
 	}
 	if includeSelfTest {
 		t := ModelAsset{Kind: "test", Name: "h3-download-selftest.txt", Size: 12531, LabelZH: "下载器自检文件", LabelEN: "Downloader self-test file", HFRepo: "Comfy-Org/MiniMax-H3", HFPath: "README.md", MSRepo: "Comfy-Org/MiniMax-H3", MSPath: "README.md"}
-		if !FileExists(filepath.Join(s.WorkDir, "models", t.Kind, t.Name)) {
+		if doctorUnrecognized {
+			// self-test file is not a generation model and not checked by doctor.
+		} else if !FileExists(filepath.Join(s.WorkDir, "models", t.Kind, t.Name)) {
 			out = append(out, t)
 		}
 	}
@@ -122,36 +142,43 @@ func ModelPresent(s Settings, m ModelAsset) bool {
 	case "text_encoders":
 		return FindTextEncoder(s) != ""
 	case "vae":
-		prefix := "minimax_h3_video_vae"
-		if strings.Contains(strings.ToLower(m.Name), "audio") {
-			prefix = "minimax_h3_audio_vae"
+		n := normModelName(m.Name)
+		switch {
+		case isAudioVAEName(n) || strings.Contains(n, "audio"):
+			return FindAudioVAE(s) != ""
+		case isImageVAEName(n):
+			return FindImageVAE(s) != ""
+		default:
+			return HasModelMatching(s, "vae", "minimax_h3_video_vae")
 		}
-		return HasModelMatching(s, "vae", prefix)
 	}
 	return FindModelFile(s, m.Kind, m.Name) != ""
 }
 
-func HasModelMatching(s Settings, subdir, prefix string) bool {
-	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
-		entries, err := os.ReadDir(filepath.Join(root, subdir))
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), strings.ToLower(prefix)) {
-				return true
-			}
-		}
+// ModelDoctorVisible reports whether the asset is visible to tela doctor through
+// the normal model roots (workDir/models and ComfyModelsDir). It intentionally
+// ignores absolute ModelPaths discovered by recursive scans: those paths work for
+// GUI generation, but doctor may not recognize them.
+func ModelDoctorVisible(s Settings, m ModelAsset) bool {
+	if m.Upscaler {
+		return findModelFileInRoots(s, m.Kind, m.Name) != ""
 	}
-	return false
+	switch m.Kind {
+	case "text_encoders":
+		return findTextEncoderInRoots(s) != ""
+	case "vae":
+		prefix := "minimax_h3_video_vae"
+		if strings.Contains(strings.ToLower(m.Name), "audio") {
+			prefix = "minimax_h3_audio_vae"
+		}
+		return hasModelMatchingInRoots(s, "vae", prefix)
+	}
+	return findModelFileInRoots(s, m.Kind, m.Name) != ""
 }
 
-func FindModelFile(s Settings, subdir, name string) string {
-	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		p := filepath.Join(root, subdir, name)
+func findModelFileInRoots(s Settings, subdir, name string) string {
+	for _, dir := range flatSubdirDirs(s, subdir) {
+		p := filepath.Join(dir, name)
 		if FileExists(p) {
 			return p
 		}
@@ -159,37 +186,42 @@ func FindModelFile(s Settings, subdir, name string) string {
 	return ""
 }
 
-func FindTextEncoder(s Settings) string {
-	var candidates []string
-	for _, root := range []string{s.ModelsDir(), s.ComfyModelsDir} {
-		entries, err := os.ReadDir(filepath.Join(root, "text_encoders"))
+func hasModelMatchingInRoots(s Settings, subdir, prefix string) bool {
+	for _, dir := range flatSubdirDirs(s, subdir) {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			n := strings.ToLower(e.Name())
-			if !e.IsDir() && strings.HasSuffix(n, ".safetensors") && strings.Contains(n, "minimax_h3") {
-				candidates = append(candidates, filepath.Join(root, "text_encoders", e.Name()))
+			if !e.IsDir() && matchModelPrefix(e.Name(), prefix) {
+				return true
 			}
 		}
 	}
-	rank := func(p string) int {
-		n := strings.ToLower(p)
-		switch {
-		case strings.Contains(n, "int4"), strings.Contains(n, "w4a8"):
-			return 0
-		case strings.Contains(n, "int8"), strings.Contains(n, "w8a8"):
-			return 1
-		case strings.Contains(n, "nvfp4"):
-			return 2
+	return false
+}
+
+func findTextEncoderInRoots(s Settings) string {
+	var cands []modelCandidate
+	for _, dir := range flatSubdirDirs(s, "text_encoders") {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
 		}
-		return 3
+		for _, e := range entries {
+			if e.IsDir() || !isTextEncoderName(e.Name()) {
+				continue
+			}
+			p := cleanAbsPath(filepath.Join(dir, e.Name()))
+			cands = append(cands, modelCandidate{path: p, key: strings.ToLower(filepath.ToSlash(p)), base: normModelName(p), isFlat: true})
+		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool { return rank(candidates[i]) < rank(candidates[j]) })
-	if len(candidates) > 0 {
-		return candidates[0]
-	}
-	return ""
+	return betterByOrder(cands, func(a, b modelCandidate) bool {
+		if ra, rb := tePrecisionRank(a.base), tePrecisionRank(b.base); ra != rb {
+			return ra < rb
+		}
+		return tieLess(a, b)
+	})
 }
 
 func AssetURL(m ModelAsset, china bool) string {

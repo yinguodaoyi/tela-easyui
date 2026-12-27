@@ -1,5 +1,44 @@
 # Tela-EasyUI 更新日志 / Changelog
 
+## v0.1.6
+
+> 本次更新修复了设置/目录浏览不能全局访问的问题，新增递归扫描指定目录复用已有模型权重（节省硬盘空间），修复了 `serve video job failed: cannot upgrade shared ledger gate` 渲染失败，并将内置 tela 推理引擎升级到 `0.6.3 (abi v5)`。
+> GUI 版本为 `0.1.6`（`go project/envcheck.go`）；绿色包内置引擎为 `sfumato tela 0.6.3 (abi v5)`（`cu134`）。
+
+### 模型目录与硬盘占用
+- 设置窗口中「ComfyUI 模型目录 / 工作目录（tela）/ 视频输出目录」的浏览按钮改为全局浏览（可从“此电脑”选择任意盘符/文件夹），不再受限于工作目录子目录。
+- 新增“递归扫描指定目录（复用已有权重）”：递归扫描指定文件夹及所有子文件夹（可填多个盘符/目录，自动跳过符号链接与缓存目录），按文件名与 Safetensors 精度严格识别 H3 模型并去重排序记录绝对路径。
+- 扫描完成后**立即自动保存** `ModelPaths` 到 `telah3-config.json`（即使之后取消设置窗口也不会丢失扫描结果），并合并清理已不存在的旧路径。
+- 同盘符时在 `<WorkDir>/models/` 下按精度等价关系创建 0 额外占用的 NTFS 硬链接（绝不跨盘回退复制，绝不写入 `ComfyUI-Shared` 或被扫描目录）；跨盘符或无法硬链接时直接使用绝对路径，不占用额外磁盘空间。
+
+### 统一模型解析：下载检查 = 单次渲染 = 服务模式（跨盘可用）
+- 新增单一确定性解析器 `internal/core/model_resolve.go`（支持非标准嵌套目录、按精度排序与 safetensors 头信息识别 INT4/FP16/INT8 等精度），被 `ModelPresent`、`MissingAssets`（“下载缺失模型”）、`buildPlan`（单次 `render`）与 `LocalBackend`（`serve`）共同调用。
+- 不变量：**凡是扫描与“下载缺失模型”认为已就有的模型，单次渲染（`tela render`）与队列服务（`tela serve`）都必定能通过显式绝对路径加载**，跨盘同样成立。
+- “下载缺失模型”将上述可解析模型计入已就绪状态，不会重复下载几十 GB 权重。若模型仅在自定义绝对路径可见（正常模型根目录无同名文件），界面给出双语非阻塞提示：`tela doctor` 命令行可能不识别这些路径，但生成不受影响（GUI 渲染/serve 不依赖 `tela doctor` 找模型，而是显式传入全部组件绝对路径）。
+- 显式传递组件路径：`--checkpoint`、`--text-encoder`、`--video-vae`（编码）、`--video-vae-decode`（解码）、按需/服务必需的 `--audio-vae`、可选 `--image-vae`、`--tokenizer`、绝对路径 `--lora` 及按精度推导的 `--quant`（如 `dit=w4a8`、`vae-video-enc=int8` 等；规范 int8 组合不额外加 `--quant`）。
+
+### 服务模式（serve）与单次渲染稳定性
+- `serve` 启动固定带 `--start-free --offline`：不预加载权重、不联网、不自动下载 `taeh3_decoder` 等缓存文件，启动约 2 秒即可就绪（`/health` ready）。
+- `serve` 启动始终显式传 `--audio-vae`（serve `/v1/models` 的 `capabilities` 在启动时由组件参数决定）与 `--tokenizer`；未选择 LoRA 时传 `--lora none`，避免误加载 `presets/default.txt` 默认 LoRA；选择加速 LoRA 时按调度参数传 `--lora <abs>:<weight>`、`--spark on`、`--sampler`、`--cfg`、`--shift` 与 `--knots`/`--steps`。
+- 单次 `tela render` 同样加 `--offline`，并传绝对路径 checkpoint/LoRA 与全部组件路径。
+- **跨盘 checkpoint 懒加载桥接**：`tela serve --start-free` 在收到首个请求时只按 `<--models>/diffusion_models/<裸文件名>` 查找 checkpoint（HTTP `model` 字段也只接受裸文件名）。当 checkpoint 实际位于其他盘符或杂乱子目录时，GUI 在 `<WorkDir>/.serve_models/<hash>/` 下自动建立指向真实 `diffusion_models` 父目录的 NTFS 目录联接（Junction，跨盘、无需管理员、零字节复制），并将该视图目录传给 `--models`，从而保证懒加载首次请求加载的就是扫描选定的那份权重，且绝不写入 ComfyUI 目录。
+- HTTP 请求 `model` 字段使用 checkpoint 裸文件名（避免引擎 400 `invalid_value`）；路由层在组件解析结果变化（`ComponentSig` 指纹变化）时自动重启 serve 会话，确保切换跨盘权重或量化配置后 serve 不会沿用旧组件。
+
+### 引擎
+- 内置 tela 推理引擎升级到 `sfumato tela 0.6.3 (abi v5)`（`cu134` 构建，适配 CUDA 13.x / R580+ 驱动；官方压缩包 SHA256 已核对）。
+- 修复 `serve video job failed: ... cannot upgrade shared ledger gate`：这是上游 tela `0.6.1` serve 模式的 GateGuard 并发缺陷（上游 issue #562/#567/#586/#591，官方 PR #595 在 `v0.6.2` 修复并包含于 `v0.6.3`），`0.6.1` 下带参考图/参考视频的 ref2v 等 serve 任务会连续失败。升级到 `0.6.3` 后 serve 与单次渲染均不再触发该缺陷。
+- 兜底保护：队列 serve 任务若在 Submit 或 Wait 阶段返回 `cannot upgrade shared ledger gate`（例如用户只替换了 GUI、仍保留 `0.6.1` 引擎），路由层会先关闭 serve 释放显存，自动改用单次渲染（one-shot `tela render`）重跑当前任务，并在本次队列运行内后续任务直接使用单次渲染；取消/暂停队列时不会触发兜底重跑。
+
+### English summary
+- Folder browse dialogs in Settings now let you pick any drive/folder on the PC (not limited to the work directory).
+- Recursive model scan finds H3 weights in any nested folder tree, strictly filters by model role and precision, deduplicates deterministically, and **saves `ModelPaths` immediately** to `telah3-config.json`. Same-volume matches get zero-space NTFS hard links under `<WorkDir>/models` only (precision-aware, never into `ComfyUI-Shared`). Cross-drive weights are **never copied** and are reused by absolute path.
+- Unified deterministic model resolver shared by **Download missing models (`MissingAssets`)**, **one-shot `render`**, and **serve**: anything reported as present passes checks and renders via explicit absolute flags (`--checkpoint`, `--text-encoder`, `--video-vae`, `--video-vae-decode`, `--audio-vae`, `--image-vae`, `--tokenizer`, `--lora`, precision-derived `--quant`) across multiple drives and messy non-standard folder layouts. A bilingual non-blocking note explains that the standalone `tela doctor` CLI may not see path-only weights while generation is unaffected.
+- Serve starts fast and offline with `--start-free --offline` (~2 s ready, no eager weight preload, no `taeh3_decoder` auto-download), always passes explicit `--audio-vae` (needed for serve startup `capabilities`) and `--tokenizer`, and passes `--lora none` for base sessions so `presets/default.txt` is not loaded unintentionally. One-shot `render` also uses `--offline` plus explicit absolute component paths.
+- Cross-drive checkpoint lazy-load bridge: with `--start-free`, `tela serve` re-resolves the bare HTTP `model` name under `<--models>/diffusion_models/` on the first job. The GUI bridges cross-drive or non-standard checkpoint locations with a zero-byte NTFS directory junction view under `<WorkDir>/.serve_models/<hash>` (no admin needed, never touching ComfyUI folders), sends the bare basename as HTTP `model`, and restarts serve when the component fingerprint (`ComponentSig`) changes.
+- Bundled tela inference engine upgraded to `sfumato tela 0.6.3 (abi v5)` (`cu134`, for CUDA 13.x / R580+ drivers), fixing the `serve video job failed: cannot upgrade shared ledger gate` serve regression introduced in tela `0.6.1` (upstream issues #562/#567/#586/#591, fixed by PR #595 in `v0.6.2`). Fallback safety net: queued serve jobs failing with `cannot upgrade shared ledger gate` (e.g. engine still `0.6.1`) close serve to free VRAM, retry via one-shot `tela render` with a lazily built full plan, and keep using one-shot for the rest of that queue run (never on cancel/pause).
+
+---
+
 ## v0.1.5（绿色发布版 / portable release）
 
 > 本文件记录 `v0.1.4`（`origin/main`）之后的全部更新，涵盖 2026-12-21 ～ 2026-12-23 的队列系统、serve 智能路由、11 步提示词向导、问题汇总修复与内置帮助功能。

@@ -289,9 +289,8 @@ func (a *App) newAccentGroup(parent walk.Container, title string, modeOverride .
 		a.mw.AddDisposable(brush)
 	}
 	titleLabel := newDarkText(box, title)
-	if f, err := walk.NewFont(preferredUIFontFamily(), 9, walk.FontBold); err == nil {
+	if f := uiFont(9, walk.FontBold); f != nil {
 		titleLabel.SetFont(f)
-		a.mw.AddDisposable(f)
 	}
 	return box, layout
 }

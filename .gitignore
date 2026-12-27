@@ -18,3 +18,4 @@ go project/telah3-queue.json
 go project/HANDOFF_*.md
 
 # 随包分发的运行时资源保持入库：assets/ include/ lib/ presets/
+开发规范.md

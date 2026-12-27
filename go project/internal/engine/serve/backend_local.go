@@ -48,12 +48,13 @@ func NewLocalBackend(opt Options) *LocalBackend {
 }
 
 // serveLoraArgs mirrors the oneshot schedule flags when a distiller LoRA is
-// loaded into serve. It is empty for base checkpoints so plain serve sessions
-// keep the original startup behavior.
+// loaded into serve. For a base checkpoint it passes "--lora none" so tela does
+// not auto-load presets/default.txt (Singularity + pika LoRA). It never forces
+// --steps on serve startup so per-request sampling stays flexible.
 func serveLoraArgs(o Options) []string {
 	file := strings.TrimSpace(o.LoraFile)
 	if file == "" {
-		return nil
+		return []string{"--lora", "none"}
 	}
 	sampler := strings.TrimSpace(o.LoraSampler)
 	if sampler == "" {
@@ -73,38 +74,73 @@ func serveLoraArgs(o Options) []string {
 	return args
 }
 
-// resolveServeModelPath resolves a model filename for a serve process started
-// with --models modelsDir. When the file exists under that root, keep the bare
-// filename (serve's native form). Otherwise search both the portable workdir
-// models root and the ComfyUI-Shared models root like oneshot does, returning
-// the absolute path so serve can load weights that live in the other root.
+// resolveServeModelPath resolves a model filename (or relative/abs path) to a
+// clean absolute path on disk so serve can load weights regardless of which
+// drive or nested folder they live on. Missing names are returned unchanged so
+// the caller can report a clear error.
 func resolveServeModelPath(settings core.Settings, modelsDir, subdir, name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return ""
 	}
+	toAbs := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			return filepath.Clean(abs)
+		}
+		return filepath.Clean(p)
+	}
 	if filepath.IsAbs(name) {
 		if core.FileExists(name) {
-			return name
+			return toAbs(name)
 		}
 		return name
 	}
-	if core.FileExists(name) {
-		if abs, err := filepath.Abs(name); err == nil {
-			return abs
+	if strings.TrimSpace(modelsDir) != "" {
+		p := filepath.Join(modelsDir, subdir, name)
+		if core.FileExists(p) {
+			return toAbs(p)
 		}
-		return name
-	}
-	if strings.TrimSpace(modelsDir) != "" && core.FileExists(filepath.Join(modelsDir, subdir, name)) {
-		return name
 	}
 	if p := core.FindModelFile(settings, subdir, name); p != "" {
-		if abs, err := filepath.Abs(p); err == nil {
-			return abs
-		}
-		return p
+		return toAbs(p)
+	}
+	if strings.ContainsAny(name, `/\`) && core.FileExists(name) {
+		return toAbs(name)
 	}
 	return name
+}
+
+// checkpointModelID is the HTTP "model" field sent to serve: /v1/models exposes
+// the bare filename of --checkpoint (absolute paths get 400 invalid_value).
+func checkpointModelID(checkpoint string) string {
+	checkpoint = strings.TrimSpace(checkpoint)
+	if checkpoint == "" {
+		return "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+	}
+	return filepath.Base(checkpoint)
+}
+
+// buildServeExtraArgs assembles serve startup flags: --start-free + --offline so
+// serve binds immediately without preloading weights or touching the network
+// (weights load on the first request from our explicit absolute paths), then
+// LoRA/schedule flags plus explicit absolute component paths (--text-encoder,
+// --video-vae, --video-vae-decode, --audio-vae, --tokenizer, repeated --quant)
+// resolved by the shared core resolver so serve matches "Download missing
+// models" and scan.
+func buildServeExtraArgs(opt Options, checkpoint, loraPath string) ([]string, error) {
+	opt.Checkpoint = checkpoint
+	opt.LoraFile = loraPath
+	args := []string{"--start-free", "--offline"}
+	args = append(args, serveLoraArgs(opt)...)
+	compArgs, err := core.BuildComponentArgs(opt.Settings, core.ComponentOptions{
+		CheckpointPath: checkpoint,
+		NeedAudio:      true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, compArgs...)
+	return args, nil
 }
 
 func loraSpec(file, weight string) string {
@@ -249,30 +285,53 @@ func (b *LocalBackend) Start(ctx context.Context) error {
 	// the portable bundle's models dir only if no external root is configured.
 	// Phase 0 serve probe used --models D:\Comfy-Desktop\ComfyUI-Shared\models.
 	modelsDir := strings.TrimSpace(opt.Settings.ComfyModelsDir)
-	if modelsDir == "" {
+	if modelsDir == "" || !core.DirExists(modelsDir) {
+		// Only ever create directories under our own work dir, never in a
+		// user's ComfyUI-Shared folder.
 		modelsDir = opt.Settings.ModelsDir()
+		if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+			return err
+		}
 	}
-	// Resolve checkpoint/LoRA like oneshot: prefer the --models root and fall
-	// back to the other models root with an absolute path.
+	// Resolve checkpoint/LoRA like oneshot to absolute paths (works for
+	// cross-drive ModelPaths entries and non-standard nested layouts).
 	checkpoint := resolveServeModelPath(opt.Settings, modelsDir, "diffusion_models", opt.Checkpoint)
-	resolvedOpt := opt
-	resolvedOpt.Checkpoint = checkpoint
-	if strings.TrimSpace(resolvedOpt.LoraFile) != "" {
-		resolvedOpt.LoraFile = resolveServeModelPath(opt.Settings, modelsDir, "loras", resolvedOpt.LoraFile)
+	if !core.FileExists(checkpoint) {
+		return fmt.Errorf("serve checkpoint not found: %s (run Recursive Model Scan in Settings or Download missing models)", opt.Checkpoint)
+	}
+	loraPath := ""
+	if strings.TrimSpace(opt.LoraFile) != "" {
+		loraPath = resolveServeModelPath(opt.Settings, modelsDir, "loras", opt.LoraFile)
+		if !core.FileExists(loraPath) {
+			return fmt.Errorf("serve LoRA not found: %s", opt.LoraFile)
+		}
+	}
+	// With --start-free, lazy first-job loading re-resolves the bare HTTP model
+	// name strictly under <--models>/diffusion_models/<bare>. Make sure that exact
+	// path resolves to our resolved checkpoint (cross-drive/messy layouts use a
+	// junction view under <WorkDir>/.serve_models, never touching ComfyUI dirs).
+	serveModelsDir, err := serveModelsDirForCheckpoint(opt.Settings, modelsDir, checkpoint)
+	if err != nil {
+		return err
+	}
+	extraArgs, err := buildServeExtraArgs(opt, checkpoint, loraPath)
+	if err != nil {
+		return err
 	}
 	b.opt.Checkpoint = checkpoint
-	b.opt.LoraFile = resolvedOpt.LoraFile
+	b.opt.LoraFile = loraPath
 	lc := NewLocalServeLifecycle(opt.OnLine)
+	env := core.SetEnv(opt.Settings.Env(), "TELA_MODELS", serveModelsDir)
 	ep, err := lc.Start(ctx, StartOptions{
 		Exe:        opt.Settings.ExePath(),
 		WorkDir:    opt.Settings.WorkDir,
-		Env:        opt.Settings.Env(),
+		Env:        env,
 		Listen:     opt.Listen,
-		ModelsDir:  modelsDir,
+		ModelsDir:  serveModelsDir,
 		Checkpoint: checkpoint,
 		MaxQueue:   opt.MaxQueue,
 		JobTTL:     opt.JobTTL,
-		ExtraArgs:  serveLoraArgs(resolvedOpt),
+		ExtraArgs:  extraArgs,
 	})
 	if err != nil {
 		return err
@@ -347,10 +406,7 @@ func (j *imageJob) Cancel() error { return nil } // synchronous request; nothing
 
 func (b *LocalBackend) submitImage(ctx context.Context, spec engine.JobSpec) (engine.Job, error) {
 	req := spec.Request
-	model := b.opt.Checkpoint
-	if strings.TrimSpace(model) == "" {
-		model = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
-	}
+	model := checkpointModelID(b.opt.Checkpoint)
 	var resp ImageGenerationResponse
 	var err error
 	if len(req.Images) > 0 {
@@ -428,10 +484,7 @@ func (j *videoJob) Cancel() error {
 
 func (b *LocalBackend) submitVideo(ctx context.Context, spec engine.JobSpec) (engine.Job, error) {
 	req := spec.Request
-	model := b.opt.Checkpoint
-	if strings.TrimSpace(model) == "" {
-		model = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
-	}
+	model := checkpointModelID(b.opt.Checkpoint)
 	fields, files := buildVideoMultipart(req, model)
 	job, err := b.client.CreateVideoMultipart(ctx, fields, files)
 	if err != nil {

@@ -690,6 +690,10 @@ func (a *App) initQueueService() (*queue.Service, error) {
 						},
 					})
 				},
+				BuildOneshotPlan: func(spec engine.JobSpec) (core.RenderPlan, error) {
+					return a.buildOneshotPlanFromRequest(spec)
+				},
+				ComponentSig: func() string { return core.ComponentFingerprint(a.cfg.Settings) },
 				OnLog: func(line string) {
 					a.enqueue(logEvent{text: "[router] " + line + "\r\n"})
 				},
@@ -828,6 +832,53 @@ func (a *App) finalizeQueueResult(_ context.Context, spec engine.JobSpec, res en
 		return "", err
 	}
 	return res.OutPath, nil
+}
+
+// buildOneshotPlanFromRequest rebuilds a full `tela render` plan from an
+// engine.JobSpec that was originally routed to serve (where Plan only carries
+// OutPath/Mode). Used lazily by the router when a serve job fails with the
+// tela 0.6.1 ledger-gate error and must be retried via one-shot.
+func (a *App) buildOneshotPlanFromRequest(spec engine.JobSpec) (core.RenderPlan, error) {
+	req := spec.Request
+	mode := string(req.Kind)
+	if spec.Plan.Mode != "" {
+		mode = spec.Plan.Mode
+	}
+	in := planInput{
+		mode:        mode,
+		prompt:      req.Prompt,
+		images:      req.Images,
+		videos:      req.Videos,
+		audios:      req.Audios,
+		firstFrame:  req.FirstFrame,
+		lastFrame:   req.LastFrame,
+		size:        req.Size,
+		orientation: req.Orientation,
+		vram:        req.VRAM,
+		frames:      req.Frames,
+		seed:        req.Seed,
+		audio:       req.Audio,
+		audioMode:   req.AudioMode,
+		prefix:      req.Prefix,
+		outPath:     spec.Plan.OutPath,
+		upscaleMode: req.UpscaleMode,
+		videoPath:   req.VideoPath,
+	}
+	if strings.TrimSpace(req.LoraFile) != "" {
+		in.lora = loraOption{
+			File:    req.LoraFile,
+			Steps:   req.LoraSteps,
+			Shift:   req.LoraShift,
+			Knots:   req.LoraKnots,
+			Sampler: req.LoraSampler,
+			Weight:  req.LoraWeight,
+		}
+	}
+	p, err := buildPlan(a.cfg.Settings, in)
+	if err != nil {
+		return core.RenderPlan{}, err
+	}
+	return *p, nil
 }
 
 // planInputFromTask rebuilds a planInput from a persisted task snapshot.

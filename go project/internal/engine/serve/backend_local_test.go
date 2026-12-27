@@ -14,7 +14,7 @@ func TestResolveServeModelPathPrefersModelsRootAndFallsBackToWorkdir(t *testing.
 	workDir := filepath.Join(base, "portable")
 	settings := core.Settings{ComfyModelsDir: modelsDir, WorkDir: workDir}
 
-	// File present in --models root: keep the bare filename serve expects.
+	// File present in --models root: resolved to its clean absolute path.
 	sharedLora := filepath.Join(modelsDir, "loras", "shared.safetensors")
 	if err := os.MkdirAll(filepath.Dir(sharedLora), 0o755); err != nil {
 		t.Fatal(err)
@@ -22,8 +22,12 @@ func TestResolveServeModelPathPrefersModelsRootAndFallsBackToWorkdir(t *testing.
 	if err := os.WriteFile(sharedLora, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveServeModelPath(settings, modelsDir, "loras", "shared.safetensors"); got != "shared.safetensors" {
-		t.Fatalf("shared model = %q, want bare filename", got)
+	wantShared, err := filepath.Abs(sharedLora)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveServeModelPath(settings, modelsDir, "loras", "shared.safetensors"); got != wantShared {
+		t.Fatalf("shared model = %q, want %q", got, wantShared)
 	}
 
 	// File present only in workdir models root: return its absolute path so
