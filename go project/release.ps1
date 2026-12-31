@@ -2,7 +2,7 @@
 	[string]$Root = 'D:\tela\tela-easyui',
 	[string]$RuntimeRoot = '',
 	[string]$Out = 'D:\tela\release',
-	[string]$Version = '0.1.6',
+	[string]$Version = '0.1.7',
 	[switch]$SkipBuild,
 	[switch]$IncludeModels,
 	[switch]$Zip

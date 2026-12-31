@@ -1,5 +1,12 @@
 # Tela-EasyUI 更新日志 / Changelog
 
+## v0.1.7
+
+> 版本号升级到 `0.1.7`；内置推理引擎保持为 `sfumato tela 0.6.3 (abi v5)`（`cu134`）。本次发布同步了中英文 README 与发布包版本信息。
+> GUI version bumped to `0.1.7`; bundled inference engine remains `sfumato tela 0.6.3 (abi v5)` (`cu134`). This release refreshes bilingual READMEs and release packaging metadata.
+
+---
+
 ## v0.1.6
 
 > 本次更新修复了设置/目录浏览不能全局访问的问题，新增递归扫描指定目录复用已有模型权重（节省硬盘空间），修复了 `serve video job failed: cannot upgrade shared ledger gate` 渲染失败，并将内置 tela 推理引擎升级到 `0.6.3 (abi v5)`。
